@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Space Coast Launch Sightline Spotter</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body, html { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; color: #fff; }
+    
+    /* Camera Viewfinder */
+    #viewfinder {
+      position: absolute; width: 100%; height: 100%; object-fit: cover; z-index: 1;
+    }
+
+    /* HUD Overlay */
+    #hud {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2;
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 20px; pointer-events: none;
+    }
+
+    /* Header & Telemetry */
+    .telemetry-card {
+      background: rgba(10, 15, 25, 0.75);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      backdrop-filter: blur(8px);
+      border-radius: 12px;
+      padding: 12px 16px;
+      pointer-events: auto;
+    }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+    .badge-live { background: #00e676; color: #000; }
+    .data-row { display: flex; justify-content: space-between; margin-top: 6px; font-size: 13px; color: #aaa; }
+    .data-val { color: #fff; font-weight: 600; font-family: monospace; }
+
+    /* Center Crosshair / Sightline Reticle */
+    #reticle-container {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      display: flex; flex-direction: column; align-items: center; pointer-events: none;
+    }
+    #crosshair {
+      width: 80px; height: 80px; border-radius: 50%;
+      border: 2px dashed rgba(255, 255, 255, 0.4);
+      display: flex; align-items: center; justify-content: center;
+      transition: all 0.2s ease;
+    }
+    #crosshair.locked {
+      border: 3px solid #00e676;
+      box-shadow: 0 0 20px #00e676;
+    }
+    #guidance-arrow {
+      font-size: 32px; font-weight: 900; color: #ffeb3b; margin-bottom: 8px;
+      display: none; text-shadow: 0 0 10px rgba(0,0,0,0.8);
+    }
+    #sightline-status {
+      margin-top: 8px; font-size: 13px; font-weight: 700;
+      background: rgba(0,0,0,0.6); padding: 4px 10px; border-radius: 20px;
+    }
+
+    /* Audio / Countdown Footer */
+    .timer-card {
+      background: rgba(10, 15, 25, 0.85);
+      border: 1px solid rgba(0, 230, 118, 0.3);
+      border-radius: 12px; padding: 14px 16px; text-align: center;
+    }
+    .countdown-display { font-size: 26px; font-weight: 800; color: #00e676; font-family: monospace; }
+    
+    /* Permissions Start Screen */
+    #start-screen {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;
+      background: #0b0f19; display: flex; flex-direction: column;
+      justify-content: center; align-items: center; padding: 30px; text-align: center;
+    }
+    .btn-primary {
+      background: #00e676; color: #000; font-size: 17px; font-weight: 700;
+      padding: 16px 28px; border-radius: 30px; border: none; cursor: pointer;
+      margin-top: 25px; box-shadow: 0 4px 15px rgba(0, 230, 118, 0.4);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Permissions / Sensor Unlock Gate -->
+  <div id="start-screen">
+    <h2 style="font-size: 24px; margin-bottom: 10px;">Space Coast Spotter</h2>
+    <p style="color: #8892b0; font-size: 14px; max-line-length: 300px; line-height: 1.5;">
+      Align your camera to the exact launch sightline and calculate when the acoustic rumble reaches your beach.
+    </p>
+    <button class="btn-primary" id="btn-start">ACTIVATE SPOTTER</button>
+  </div>
+
+  <!-- Live Camera Video -->
+  <video id="viewfinder" autoplay playsinline muted></video>
+
+  <!-- HUD -->
+  <div id="hud">
+    <!-- Top Telemetry -->
+    <div class="telemetry-card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span class="badge badge-live">TARGET LOCKED</span>
+        <span id="target-pad-name" style="font-weight:700; font-size:13px;">SLC-40 (Cape Canaveral)</span>
+      </div>
+      <div class="data-row">
+        <span>Target Bearing:</span>
+        <span class="data-val" id="target-bearing">--°</span>
+      </div>
+      <div class="data-row">
+        <span>Current Phone Heading:</span>
+        <span class="data-val" id="current-heading">--°</span>
+      </div>
+      <div class="data-row">
+        <span>Distance to Pad:</span>
+        <span class="data-val" id="pad-dist">-- miles</span>
+      </div>
+    </div>
+
+    <!-- Center Crosshairs / Line-of-Sight Cue -->
+    <div id="reticle-container">
+      <div id="guidance-arrow">⮜ TURN LEFT</div>
+      <div id="crosshair">
+        <div style="width: 8px; height: 8px; background: rgba(255,255,255,0.7); border-radius: 50%;"></div>
+      </div>
+      <div id="sightline-status">SEARCHING HORIZON</div>
+    </div>
+
+    <!-- Acoustic & Liftoff Timer Footer -->
+    <div class="timer-card">
+      <div style="font-size: 11px; text-transform: uppercase; color: #888; margin-bottom: 4px;">Acoustic Rumble ETA</div>
+      <div class="countdown-display" id="sound-arrival-timer">--s AFTER LIFTOFF</div>
+      <div style="font-size: 12px; color: #aaa; margin-top: 4px;" id="rumble-note">Sound travels at ~1,125 ft/s</div>
+    </div>
+  </div>
+
+  <script>
+    // 1. Space Coast Pad Coordinates (WGS84)
+    const PADS = {
+      "SLC-40": { lat: 28.5619, lon: -80.5772, name: "SLC-40 (SpaceX)" },
+      "LC-39A": { lat: 28.6083, lon: -80.6041, name: "LC-39A (KSC)" },
+      "SLC-41": { lat: 28.5834, lon: -80.5828, name: "SLC-41 (Vulcan/Atlas)" }
+    };
+    
+    let activePad = PADS["SLC-40"];
+    let userLat = null, userLon = null;
+    let targetAzimuth = null;
+    let distanceKm = null;
+
+    // 2. Geodesic Calculations (Haversine Distance & Initial Bearing)
+    function calculateBearing(lat1, lon1, lat2, lon2) {
+      const φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180;
+      const Δλ = (lon2 - lon1) * Math.PI / 180;
+      const y = Math.sin(Δλ) * Math.cos(φ2);
+      const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+      return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    }
+
+    function calculateDistanceKm(lat1, lon1, lat2, lon2) {
+      const R = 6371; // Earth radius in km
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLon = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                Math.sin(dLon/2) * Math.sin(dLon/2);
+      return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
+    }
+
+    // 3. Sensor Unlock & Camera Start
+    document.getElementById('btn-start').addEventListener('click', async () => {
+      document.getElementById('start-screen').style.display = 'none';
+
+      // Request GPS
+      if (navigator.geolocation) {
+        navigator.geolocation.watchPosition(pos => {
+          userLat = pos.coords.latitude;
+          userLon = pos.coords.longitude;
+          updateCalculations();
+        }, err => alert("Please allow GPS location to calculate pad sightlines."), { enableHighAccuracy: true });
+      }
+
+      // Request Camera
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false
+        });
+        document.getElementById('viewfinder').srcObject = stream;
+      } catch (err) {
+        console.warn("Camera could not be accessed:", err);
+      }
+
+      // Request iOS Motion/Compass Permissions
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try {
+          const permission = await DeviceOrientationEvent.requestPermission();
+          if (permission === 'granted') {
+            window.addEventListener('deviceorientation', handleOrientation);
+          }
+        } catch (e) {
+          alert("Motion permission denied: compass will not rotate.");
+        }
+      } else {
+        window.addEventListener('deviceorientation', handleOrientation);
+      }
+    });
+
+    // 4. Update Pad Geometry & Sound Arrival Clock
+    function updateCalculations() {
+      if (!userLat || !userLon) return;
+
+      targetAzimuth = calculateBearing(userLat, userLon, activePad.lat, activePad.lon);
+      distanceKm = calculateDistanceKm(userLat, userLon, activePad.lat, activePad.lon);
+
+      const distanceMiles = (distanceKm * 0.621371).toFixed(1);
+      document.getElementById('target-bearing').innerText = `${targetAzimuth.toFixed(0)}°`;
+      document.getElementById('pad-dist').innerText = `${distanceMiles} miles`;
+
+      // Speed of sound: ~343 m/s at 20°C
+      const soundDelaySec = Math.round((distanceKm * 1000) / 343);
+      const minutes = Math.floor(soundDelaySec / 60);
+      const seconds = soundDelaySec % 60;
+      document.getElementById('sound-arrival-timer').innerText = `+${minutes}m ${seconds}s`;
+      document.getElementById('rumble-note').innerText = `Rumble arrives ~${soundDelaySec}s after ignition`;
+    }
+
+    // 5. Compass Orientation & Guidance Reticle
+    function handleOrientation(event) {
+      let compassHeading = null;
+
+      // iOS Safari provides webkitCompassHeading directly (True North / Magnetic)
+      if (event.webkitCompassHeading !== undefined) {
+        compassHeading = event.webkitCompassHeading;
+      } else if (event.alpha !== null) {
+        // Android fallback (relative to setup or true north if absolute)
+        compassHeading = (360 - event.alpha) % 360;
+      }
+
+      if (compassHeading === null || targetAzimuth === null) return;
+
+      document.getElementById('current-heading').innerText = `${Math.round(compassHeading)}°`;
+
+      // Calculate difference between phone heading and target pad
+      let diff = targetAzimuth - compassHeading;
+      while (diff < -180) diff += 360;
+      while (diff > 180) diff -= 360;
+
+      const crosshair = document.getElementById('crosshair');
+      const arrow = document.getElementById('guidance-arrow');
+      const statusText = document.getElementById('sightline-status');
+
+      if (Math.abs(diff) < 5) {
+        // Locked on target sightline (+/- 5 degrees)
+        crosshair.className = "locked";
+        arrow.style.display = "none";
+        statusText.innerText = "ALIGNED ON PAD SIGHTLINE";
+        statusText.style.background = "#00e676";
+        statusText.style.color = "#000";
+      } else {
+        crosshair.className = "";
+        arrow.style.display = "block";
+        statusText.innerText = `${Math.abs(Math.round(diff))}° OFF TARGET`;
+        statusText.style.background = "rgba(0,0,0,0.6)";
+        statusText.style.color = "#fff";
+
+        if (diff > 0) {
+          arrow.innerText = `TURN RIGHT ⮞`;
+        } else {
+          arrow.innerText = `⮜ TURN LEFT`;
+        }
+      }
+    }
+  </script>
+</body>
+</html>
