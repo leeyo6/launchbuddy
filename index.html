@@ -558,10 +558,43 @@
       }
     }
 
+    let smoothedHeading = null;
+    let phoneBeta = 90;
+    let phoneGamma = 0;
+    let isExtremeTilt = false;
+    
     function onOrientation(e) {
-      let heading = e.webkitCompassHeading !== undefined ? e.webkitCompassHeading : (360 - e.alpha);
-      if (heading !== null && !isNaN(heading)) {
-        currentHeading = heading;
+      let rawHeading =
+        typeof e.webkitCompassHeading === "number" && !Number.isNaN(e.webkitCompassHeading)
+          ? e.webkitCompassHeading
+          : (typeof e.alpha === "number" && !Number.isNaN(e.alpha) ? (360 - e.alpha) % 360 : null);
+    
+      if (typeof e.beta === "number" && !Number.isNaN(e.beta)) {
+        phoneBeta = e.beta;
+      }
+      if (typeof e.gamma === "number" && !Number.isNaN(e.gamma)) {
+        phoneGamma = e.gamma;
+      }
+    
+      // Upright portrait viewing is roughly beta ~ 60..130 deg and moderate roll
+      const uprightPitch = Math.abs(phoneBeta - 90);
+      isExtremeTilt = uprightPitch > 42 || Math.abs(phoneGamma) > 45;
+    
+      if (rawHeading !== null && !Number.isNaN(rawHeading)) {
+        rawHeading = ((rawHeading % 360) + 360) % 360;
+    
+        if (smoothedHeading === null) {
+          smoothedHeading = rawHeading;
+        } else if (!isExtremeTilt) {
+          const diff = wrap180(rawHeading - smoothedHeading);
+          // Light deadband + smooth filter to calm handheld jitter
+          if (Math.abs(diff) >= 0.8) {
+            const factor = Math.abs(diff) > 12 ? 0.45 : 0.22;
+            smoothedHeading = ((smoothedHeading + diff * factor) % 360 + 360) % 360;
+          }
+        }
+    
+        currentHeading = smoothedHeading;
         isDirty = true;
       }
     }
@@ -618,15 +651,16 @@
             const arrow = document.getElementById('guidance-arrow');
             const status = document.getElementById('sightline-status');
 
+            const tiltTag = isExtremeTilt ? " (TILTED - HOLD UPRIGHT)" : "";
             if (Math.abs(diff) < 5) {
               ch.className = "locked";
               arrow.style.display = "none";
-              status.innerText = "ALIGNED ON PAD";
+              status.innerText = `ALIGNED ON PAD${tiltTag}`;
               status.style.color = "#00e676";
             } else {
               ch.className = "";
               arrow.style.display = "block";
-              status.innerText = `${Math.abs(Math.round(diff))} deg OFF`;
+              status.innerText = `${Math.abs(Math.round(diff))} deg OFF${tiltTag}`;
               status.style.color = "#fff";
               arrow.innerText = diff > 0 ? "TURN RIGHT >>" : "<< TURN LEFT";
             }
