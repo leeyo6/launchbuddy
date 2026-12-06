@@ -138,6 +138,8 @@
     .feed-mission {
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 185px; color: #e2e8f0; font-weight: 600;
     }
+    #launch-select { flex: 1; min-width: 0; max-width: 220px; text-overflow: ellipsis; }
+    #feed-status-label { white-space: nowrap; }
     .t0-bar {
       display: flex; justify-content: space-between; align-items: center; gap: 6px;
       font-size: 11px; color: #b0b8c8; margin-bottom: 6px;
@@ -205,12 +207,18 @@
         <select id="pad-select" class="mini-select">
           <option value="SLC-40">Pad: SLC-40</option>
           <option value="LC-39A">Pad: LC-39A</option>
+          <option value="LC-39B">Pad: LC-39B</option>
           <option value="SLC-41">Pad: SLC-41</option>
+          <option value="SLC-37">Pad: SLC-37</option>
+          <option value="LC-36">Pad: LC-36</option>
+          <option value="SLC-46">Pad: SLC-46</option>
         </select>
         <select id="corridor-select" class="mini-select">
           <option value="NE">NE (43 deg)</option>
+          <option value="E">E (90 deg)</option>
           <option value="SE">SE (120 deg)</option>
           <option value="S">S (160 deg)</option>
+          <option value="FEED" hidden>Feed az</option>
         </select>
         <span class="badge" id="cam-badge" style="background:#334155; color:#94a3b8;">CAM: OFF</span>
       </div>
@@ -270,7 +278,9 @@
 
     <div class="card">
       <div class="feed-bar">
-        <span class="feed-mission" id="feed-mission-label">Manual Schedule</span>
+        <select id="launch-select" class="mini-select" aria-label="Launch">
+          <option value="">Loading launches...</option>
+        </select>
         <div style="display:flex; align-items:center; gap:6px;">
           <span id="feed-status-label">Standby</span>
           <button class="mini-btn" id="btn-sync-feed">Sync</button>
@@ -305,14 +315,37 @@
     const PADS = {
       "SLC-40": { lat: 28.5619, lon: -80.5772, altKm: 0.02 },
       "LC-39A": { lat: 28.6083, lon: -80.6041, altKm: 0.02 },
-      "SLC-41": { lat: 28.5834, lon: -80.5828, altKm: 0.02 }
+      "SLC-41": { lat: 28.5834, lon: -80.5828, altKm: 0.02 },
+      "LC-39B": { lat: 28.6272, lon: -80.6208, altKm: 0.02 },
+      "SLC-37": { lat: 28.5317, lon: -80.5665, altKm: 0.02 },
+      "LC-36":  { lat: 28.4697, lon: -80.5379, altKm: 0.02 },
+      "SLC-46": { lat: 28.4584, lon: -80.5284, altKm: 0.02 }
     };
+    // Feed pad names vary ("SLC-40", "Space Launch Complex 40", "LC-39A", "39A"...)
+    function normalizePad(raw) {
+      if (!raw) return null;
+      const s = String(raw).toUpperCase();
+      if (PADS[s]) return s;
+      const m = s.match(/(39A|39B|40|41|37|36|46)/);
+      if (!m) return null;
+      return { "39A": "LC-39A", "39B": "LC-39B", "40": "SLC-40", "41": "SLC-41",
+               "37": "SLC-37", "36": "LC-36", "46": "SLC-46" }[m[1]];
+    }
 
     const CORRIDORS = {
       NE: { azimuth: 43, label: "NE" },
+      E:  { azimuth: 90, label: "E" },
       SE: { azimuth: 120, label: "SE" },
       S:  { azimuth: 160, label: "S" }
     };
+    const FEED_REFRESH_MS = 5 * 60 * 1000; // worker caches for 5 min
+    const PLACEHOLDER_IDS = new Set(["active-next"]);
+
+    let feedLaunches = [];
+    let feedUpdatedAt = null;
+    let selectedLaunchId = null; // null = auto-pick
+    let activeLaunch = null;
+    let lastSyncOk = null;
 
     const WAYPOINTS = [
       { t: 0,  downrangeKm: 0.0,  altKm: 0.05 },
@@ -402,72 +435,142 @@
     function formatSignedSeconds(totalSec) {
       const sign = totalSec < 0 ? "-" : "+";
       const absSec = Math.abs(Math.round(totalSec));
-      const mins = Math.floor(absSec / 60);
+      const days = Math.floor(absSec / 86400);
+      const hours = Math.floor((absSec % 86400) / 3600);
+      const mins = Math.floor((absSec % 3600) / 60);
       const secs = absSec % 60;
+      if (days > 0) return `${sign}${days}d ${hours}h`;
+      if (hours > 0) return `${sign}${hours}h ${String(mins).padStart(2, "0")}m`;
       return `${sign}${mins}m ${String(secs).padStart(2, "0")}s`;
+    }
+
+    function launchTime(l) {
+      const t = new Date(l?.netIso || l?.net || "").getTime();
+      return Number.isNaN(t) ? null : t;
+    }
+
+    // Prefer a confirmed upcoming launch, then any real upcoming one, then the worker's placeholder.
+    function pickDefaultLaunch(launches) {
+      const cutoff = Date.now() - 10 * 60 * 1000;
+      const upcoming = launches
+        .filter(l => { const t = launchTime(l); return t !== null && t >= cutoff; })
+        .sort((a, b) => launchTime(a) - launchTime(b));
+      return upcoming.find(l => l.isFirmTime) ||
+             upcoming.find(l => !PLACEHOLDER_IDS.has(l.id)) ||
+             upcoming[0] || launches[0] || null;
+    }
+
+    function launchOptionLabel(l) {
+      const t = launchTime(l);
+      let when = "TBD";
+      if (t !== null && (l.isFirmTime || PLACEHOLDER_IDS.has(l.id))) {
+        when = new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+        if (!l.isFirmTime) when = "~" + when;
+      } else if (t !== null) {
+        when = "NET " + new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
+      }
+      const name = (l.name || "Launch").replace(/^Falcon 9 Block 5 \| /, "F9 | ");
+      return `${when} · ${name}`;
+    }
+
+    function renderLaunchSelect() {
+      const sel = document.getElementById("launch-select");
+      sel.innerHTML = "";
+      if (!feedLaunches.length) {
+        sel.add(new Option("No launches in feed", ""));
+        return;
+      }
+      feedLaunches.forEach(l => sel.add(new Option(launchOptionLabel(l), l.id)));
+      if (activeLaunch) sel.value = activeLaunch.id;
+    }
+
+    function setFeedStatus() {
+      const el = document.getElementById("feed-status-label");
+      if (!feedUpdatedAt) { el.innerText = lastSyncOk === false ? "Offline" : "Standby"; return; }
+      const mins = Math.max(0, Math.round((Date.now() - new Date(feedUpdatedAt).getTime()) / 60000));
+      const age = mins < 1 ? "now" : mins < 60 ? `${mins}m ago` : `${Math.round(mins / 60)}h ago`;
+      el.innerText = (lastSyncOk === false ? "Offline · " : "") + age;
     }
 
     function formatClockTime(dateObj) {
       return dateObj.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
 
-    function applyLaunchData(feed, sourceLabel) {
+    function applyLaunchData(feed) {
       const launches = Array.isArray(feed?.launches) ? feed.launches : [];
-      if (!launches.length) return;
+      feedLaunches = launches.filter(l => l && l.id);
+      feedUpdatedAt = feed?.updatedAt || null;
 
-      const nowMs = Date.now();
-      const launch =
-        launches.find(l => (l.netIso || l.net) && new Date(l.netIso || l.net).getTime() >= nowMs - 600000) ||
-        launches[0];
-      if (!launch) return;
+      const chosen = (selectedLaunchId && feedLaunches.find(l => l.id === selectedLaunchId)) ||
+                     pickDefaultLaunch(feedLaunches);
+      if (chosen && selectedLaunchId && chosen.id !== selectedLaunchId) selectedLaunchId = null; // it dropped off the feed
+      activeLaunch = chosen;
+      renderLaunchSelect();
+      setFeedStatus();
+      if (activeLaunch && !manualOverride) applyLaunchToControls(activeLaunch);
+    }
 
-      document.getElementById("feed-mission-label").innerText = launch.name || "Space Coast Launch";
-      document.getElementById("feed-status-label").innerText = sourceLabel || "Live";
-
-      if (!manualOverride) {
-        if (launch.pad && PADS[launch.pad]) {
-          activePad = PADS[launch.pad];
-          document.getElementById("pad-select").value = launch.pad;
-        }
-        if (launch.corridor && CORRIDORS[launch.corridor]) {
-          activeCorridor = CORRIDORS[launch.corridor];
-          document.getElementById("corridor-select").value = launch.corridor;
-        }
-        const rawNet = launch.netIso || launch.net;
-        if (rawNet) {
-          const parsed = new Date(rawNet);
-          if (!Number.isNaN(parsed.getTime())) {
-            liftoffDate = parsed;
-            const hh = String(parsed.getHours()).padStart(2, "0");
-            const mm = String(parsed.getMinutes()).padStart(2, "0");
-            document.getElementById("t0-time-input").value = `${hh}:${mm}`;
-          }
-        }
-        updateStaticGeometry();
-        updateClockReadouts();
+    function applyLaunchToControls(launch) {
+      const padKey = normalizePad(launch.pad);
+      if (padKey) {
+        activePad = PADS[padKey];
+        document.getElementById("pad-select").value = padKey;
       }
+      const corrSel = document.getElementById("corridor-select");
+      if (launch.corridor && CORRIDORS[launch.corridor]) {
+        activeCorridor = CORRIDORS[launch.corridor];
+        corrSel.value = launch.corridor;
+      }
+      // An exact azimuth from the feed beats the coarse corridor bucket.
+      if (typeof launch.azimuthDeg === "number" && Number.isFinite(launch.azimuthDeg)) {
+        const az = ((launch.azimuthDeg % 360) + 360) % 360;
+        const match = Object.entries(CORRIDORS).find(([, c]) => c.azimuth === Math.round(az));
+        if (match) {
+          activeCorridor = match[1];
+          corrSel.value = match[0];
+        } else {
+          activeCorridor = { azimuth: az, label: `${Math.round(az)}` };
+          const feedOpt = corrSel.querySelector('option[value="FEED"]');
+          feedOpt.textContent = `Feed (${Math.round(az)} deg)`;
+          feedOpt.hidden = false;
+          corrSel.value = "FEED";
+        }
+      }
+      const t = launchTime(launch);
+      const t0Input = document.getElementById("t0-time-input");
+      if (t !== null) {
+        liftoffDate = new Date(t);
+        t0Input.value = `${String(liftoffDate.getHours()).padStart(2, "0")}:${String(liftoffDate.getMinutes()).padStart(2, "0")}`;
+      } else {
+        liftoffDate = null;
+        t0Input.value = "";
+      }
+      isDirty = true;
+      updateStaticGeometry();
+      updateClockReadouts();
     }
 
     function loadCachedFeed() {
       try {
         const raw = localStorage.getItem(CACHE_STORAGE_KEY);
         if (!raw) return false;
-        applyLaunchData(JSON.parse(raw), "Cached");
+        applyLaunchData(JSON.parse(raw));
         return true;
       } catch (e) {
         return false;
       }
     }
 
+    let syncInFlight = false;
+    let lastSyncAttempt = 0;
     async function syncLaunchFeed(force = false) {
-      if (!FEED_URL) {
-        document.getElementById("feed-status-label").innerText = "No Feed URL";
-        return;
-      }
+      if (!FEED_URL || syncInFlight) return;
       if (force) manualOverride = false;
+      syncInFlight = true;
+      lastSyncAttempt = Date.now();
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
+      const timer = setTimeout(() => controller.abort(), 8000);
 
       try {
         document.getElementById("feed-status-label").innerText = "Syncing...";
@@ -475,13 +578,39 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(data));
-        applyLaunchData(data, "Live Feed");
+        lastSyncOk = true;
+        applyLaunchData(data);
       } catch (err) {
-        document.getElementById("feed-status-label").innerText = "Cached/Err";
+        lastSyncOk = false;
+        setFeedStatus();
       } finally {
         clearTimeout(timer);
+        syncInFlight = false;
       }
     }
+
+    // Keep the feed fresh with no button presses: on load, every 5 min,
+    // and whenever the phone wakes / the tab comes back / signal returns.
+    function syncIfStale() {
+      if (Date.now() - lastSyncAttempt > 60 * 1000) syncLaunchFeed(false);
+    }
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) syncIfStale(); });
+    window.addEventListener("focus", syncIfStale);
+    window.addEventListener("online", () => syncLaunchFeed(false));
+    setInterval(() => { if (!document.hidden) syncLaunchFeed(false); }, FEED_REFRESH_MS);
+    setInterval(setFeedStatus, 30 * 1000);
+    loadCachedFeed();
+    syncLaunchFeed(false);
+
+    document.getElementById("launch-select").addEventListener("change", (e) => {
+      const l = feedLaunches.find(x => x.id === e.target.value);
+      if (!l) return;
+      selectedLaunchId = l.id;
+      activeLaunch = l;
+      manualOverride = false;
+      hasPromptedCam = false;
+      applyLaunchToControls(l);
+    });
 
     document.getElementById('btn-start').addEventListener('click', () => {
       document.getElementById('start-screen').style.display = 'none';
@@ -507,13 +636,11 @@
         setCompassBadge("NO SENSOR", true);
       }
 
-      loadCachedFeed();
-      syncLaunchFeed(false);
+      syncIfStale();
 
       fetchPosition();
       setInterval(fetchPosition, 30000);
       setInterval(updateClockReadouts, 1000);
-      setInterval(() => syncLaunchFeed(false), 300000);
 
       requestAnimationFrame(renderLoop);
     });
@@ -526,12 +653,14 @@
       manualOverride = true;
       activePad = PADS[e.target.value] || PADS["SLC-40"];
       updateStaticGeometry();
+      updateClockReadouts();
     });
 
     document.getElementById('corridor-select').addEventListener('change', (e) => {
       manualOverride = true;
-      activeCorridor = CORRIDORS[e.target.value] || CORRIDORS.NE;
+      if (CORRIDORS[e.target.value]) activeCorridor = CORRIDORS[e.target.value];
       isDirty = true;
+      updateClockReadouts();
     });
 
     document.getElementById('t0-time-input').addEventListener('change', (e) => {
@@ -655,8 +784,20 @@
 
       const nowMs = Date.now();
       const secToLiftoff = (liftoffDate.getTime() - nowMs) / 1000;
+      const feedDriven = !manualOverride && activeLaunch;
+      const firm = !feedDriven || activeLaunch.isFirmTime;
       document.getElementById('liftoff-clock').innerText = formatSignedSeconds(secToLiftoff);
-      document.getElementById('liftoff-target-str').innerText = `T-0: ${formatClockTime(liftoffDate)}`;
+      let targetStr = `T-0: ${formatClockTime(liftoffDate)}`;
+      if (secToLiftoff > 86400) {
+        targetStr = `T-0: ${liftoffDate.toLocaleDateString([], { month: "short", day: "numeric" })} ${formatClockTime(liftoffDate)}`;
+      }
+      if (!firm) {
+        targetStr = PLACEHOLDER_IDS.has(activeLaunch.id) || secToLiftoff < 86400
+          ? `${activeLaunch.status || "Unconfirmed"} · ~${formatClockTime(liftoffDate)}`
+          : `NET ${liftoffDate.toLocaleDateString([], { month: "short", day: "numeric" })} · time TBD`;
+      }
+      document.getElementById('liftoff-target-str').innerText = targetStr;
+      document.getElementById('liftoff-clock').style.color = firm ? "#00e676" : "#ffb300";
 
       if (secToLiftoff > 0 && secToLiftoff <= 45 && !isCamRunning && !hasPromptedCam) {
         hasPromptedCam = true;
