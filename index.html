@@ -19,7 +19,7 @@
     }
 
     .telemetry-card {
-      background: rgba(10, 15, 25, 0.78);
+      background: rgba(10, 15, 25, 0.82);
       border: 1px solid rgba(255, 255, 255, 0.2);
       backdrop-filter: blur(8px);
       border-radius: 12px;
@@ -36,8 +36,8 @@
 
     .action-row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
     .btn-sm {
-      background: rgba(255,255,255,0.14); color: #fff; border: 1px solid rgba(255,255,255,0.25);
-      border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+      background: rgba(255,255,255,0.15); color: #fff; border: 1px solid rgba(255,255,255,0.25);
+      border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
     }
 
     #manual-heading-box {
@@ -94,7 +94,7 @@
   <div id="start-screen">
     <h2 style="font-size: 24px; margin-bottom: 10px;">Space Coast Spotter</h2>
     <p style="color: #8892b0; font-size: 14px; max-width: 320px; line-height: 1.5;">
-      Align your camera to the launch pad sightline and see when the acoustic rumble reaches your spot.
+      Open in <b>Safari</b> on iPhone. Tap below to calibrate compass and target pad sightlines.
     </p>
     <button class="btn-primary" id="btn-start">ACTIVATE SPOTTER</button>
   </div>
@@ -104,7 +104,7 @@
   <div id="hud">
     <div class="telemetry-card">
       <div class="top-bar">
-        <span class="badge badge-live" id="compass-badge">COMPASS PENDING</span>
+        <span class="badge badge-warn" id="compass-badge">COMPASS PENDING</span>
         <span id="target-pad-name" style="font-weight:700; font-size:13px;">SLC-40 (SpaceX)</span>
       </div>
       <div class="data-row">
@@ -121,7 +121,7 @@
       </div>
 
       <div class="action-row">
-        <button class="btn-sm" id="btn-retry-compass">Retry Compass</button>
+        <button class="btn-sm" id="btn-unlock-compass">Calibrate Compass</button>
         <button class="btn-sm" id="btn-toggle-manual">Manual Heading</button>
       </div>
 
@@ -136,13 +136,13 @@
       <div id="crosshair">
         <div style="width: 8px; height: 8px; background: rgba(255,255,255,0.75); border-radius: 50%;"></div>
       </div>
-      <div id="sightline-status">WAITING FOR SENSORS</div>
+      <div id="sightline-status">POINT PHONE AT HORIZON</div>
     </div>
 
     <div class="timer-card">
       <div style="font-size: 11px; text-transform: uppercase; color: #999; margin-bottom: 4px;">Acoustic Rumble ETA</div>
       <div class="countdown-display" id="sound-arrival-timer">--m --s</div>
-      <div style="font-size: 12px; color: #bbb; margin-top: 4px;" id="rumble-note">Allow location to compute sound delay</div>
+      <div style="font-size: 12px; color: #bbb; margin-top: 4px;" id="rumble-note">GPS required for distance & delay</div>
     </div>
   </div>
 
@@ -158,14 +158,14 @@
     let targetAzimuth = null;
     let distanceKm = null;
     let manualHeading = null;
-    let orientationListenerAttached = false;
+    let orientationActive = false;
 
     function calculateBearing(lat1, lon1, lat2, lon2) {
       const φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180;
       const Δλ = (lon2 - lon1) * Math.PI / 180;
       const y = Math.sin(Δλ) * Math.cos(φ2);
       const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
-      return (Math.atan2(y, x) * 180 / 180 * 180 + 360) % 360;
+      return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
     }
 
     function calculateDistanceKm(lat1, lon1, lat2, lon2) {
@@ -178,45 +178,54 @@
       return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
     }
 
-    function setCompassBadge(text, isWarn = false) {
-      const badge = document.getElementById('compass-badge');
-      badge.innerText = text;
-      badge.className = isWarn ? "badge badge-warn" : "badge badge-live";
+    function setBadge(text, isWarn = false) {
+      const b = document.getElementById('compass-badge');
+      b.innerText = text;
+      b.className = isWarn ? "badge badge-warn" : "badge badge-live";
     }
 
-    async function requestCompassAccess() {
+    // Direct synchronous call attached immediately to user tap
+    async function triggerOrientationPermission() {
       if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
         try {
-          const permission = await DeviceOrientationEvent.requestPermission();
-          if (permission === 'granted') {
-            attachOrientationListener();
-            setCompassBadge("COMPASS ACTIVE", false);
+          const res = await DeviceOrientationEvent.requestPermission();
+          if (res === 'granted') {
+            attachOrientation();
+            setBadge("COMPASS LIVE", false);
+            return true;
           } else {
-            setCompassBadge("COMPASS BLOCKED", true);
+            setBadge("COMPASS BLOCKED", true);
             document.getElementById('manual-heading-box').style.display = 'block';
-            document.getElementById('sightline-status').innerText = "COMPASS DENIED (USE MANUAL SLIDER)";
+            return false;
           }
-        } catch (err) {
-          setCompassBadge("COMPASS ERROR", true);
+        } catch (e) {
+          setBadge("COMPASS ERROR", true);
           document.getElementById('manual-heading-box').style.display = 'block';
-          document.getElementById('sightline-status').innerText = "COMPASS UNAVAILABLE (USE MANUAL SLIDER)";
+          return false;
         }
       } else {
-        attachOrientationListener();
-        setCompassBadge("COMPASS LISTENING", false);
+        attachOrientation();
+        setBadge("COMPASS LISTENING", false);
+        return true;
       }
     }
 
-    function attachOrientationListener() {
-      if (!orientationListenerAttached) {
-        window.addEventListener('deviceorientation', handleOrientation);
-        orientationListenerAttached = true;
+    function attachOrientation() {
+      if (!orientationActive) {
+        window.addEventListener('deviceorientation', handleOrientation, true);
+        orientationActive = true;
       }
     }
 
+    // Button: ACTIVATE SPOTTER
     document.getElementById('btn-start').addEventListener('click', async () => {
+      // 1. MUST request motion FIRST in the exact tap event call-stack for Safari
+      await triggerOrientationPermission();
+
+      // 2. Hide start screen
       document.getElementById('start-screen').style.display = 'none';
 
+      // 3. Request GPS
       if (navigator.geolocation) {
         navigator.geolocation.watchPosition(
           pos => {
@@ -224,13 +233,14 @@
             userLon = pos.coords.longitude;
             updateCalculations();
           },
-          () => {
-            document.getElementById('rumble-note').innerText = "Location denied — enable GPS for bearing & delay";
+          err => {
+            document.getElementById('rumble-note').innerText = "Location needed for distance & delay";
           },
           { enableHighAccuracy: true }
         );
       }
 
+      // 4. Request Camera
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: "environment" } },
@@ -238,24 +248,22 @@
         });
         document.getElementById('viewfinder').srcObject = stream;
       } catch (err) {
-        console.warn("Camera unavailable:", err);
+        console.warn("Camera could not start:", err);
       }
-
-      await requestCompassAccess();
     });
 
-    document.getElementById('btn-retry-compass').addEventListener('click', async () => {
+    // Dedicated single-purpose button to trigger motion permission if missed
+    document.getElementById('btn-unlock-compass').addEventListener('click', async () => {
       manualHeading = null;
-      await requestCompassAccess();
+      await triggerOrientationPermission();
     });
 
     document.getElementById('btn-toggle-manual').addEventListener('click', () => {
       const box = document.getElementById('manual-heading-box');
-      const isVisible = box.style.display === 'block';
-      box.style.display = isVisible ? 'none' : 'block';
-      if (!isVisible) {
-        const slider = document.getElementById('manual-heading-slider');
-        manualHeading = Number(slider.value);
+      const isVis = box.style.display === 'block';
+      box.style.display = isVis ? 'none' : 'block';
+      if (!isVis) {
+        manualHeading = Number(document.getElementById('manual-heading-slider').value);
         renderReticle(manualHeading);
       }
     });
@@ -298,7 +306,7 @@
       }
 
       if (compassHeading !== null) {
-        setCompassBadge("COMPASS LIVE", false);
+        setBadge("COMPASS LIVE", false);
         renderReticle(compassHeading);
       }
     }
@@ -319,7 +327,7 @@
       const arrow = document.getElementById('guidance-arrow');
       const statusText = document.getElementById('sightline-status');
 
-      if (Math.abs(diff) < 5) {
+      if (Math.abs(diff) < 6) {
         crosshair.className = "locked";
         arrow.style.display = "none";
         statusText.innerText = "ALIGNED ON PAD SIGHTLINE";
