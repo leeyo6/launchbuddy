@@ -27,6 +27,17 @@ let teardown = null, tickTimer = null, map = null;
 const app = document.getElementById("app");
 const sheetRoot = document.getElementById("sheet-root");
 
+// ---------------------------------------------------------------- icons (stroke icons, Feather-style, MIT)
+const svg = (d, extra = "") => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
+const ICON = {
+  share: svg('<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/>'),
+  bell: svg('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>'),
+  scope: svg('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/>'),
+  go: svg('<path d="M3 11 22 2l-9 19-2-8-8-2z"/>', 'fill="currentColor"'),
+  prev: svg('<path d="m15 18-6-6 6-6"/>'),
+  next: svg('<path d="m9 18 6-6-6-6"/>'),
+};
+
 // ---------------------------------------------------------------- helpers
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -214,34 +225,67 @@ function bestSpot(l) {
   return { best: ranked[0], all: ranked };
 }
 
+const costLabel = c => (c === "free" ? "Free" : c === "ticketed" ? "Tickets" : "Fee");
+const dirUrl = s => isIOS
+  ? `https://maps.apple.com/?daddr=${s.lat},${s.lon}&q=${encodeURIComponent(s.name)}`
+  : `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}`;
+
+// Which viewing spot is selected for a launch (defaults to the best one).
+function selectedSpot(l) {
+  const r = bestSpot(l);
+  if (!r) return null;
+  const id = state.spotSel?.[l.id];
+  const i = Math.max(0, r.all.findIndex(s => s.id === id));
+  return { spot: r.all[i], index: i, all: r.all };
+}
+
+function spotTileHtml(l) {
+  const sel = selectedSpot(l);
+  if (!sel) return `<div class="spot-tile empty-tile">No viewing spots added for ${esc(siteShort(l))} yet. Any open beach or high ground facing the launch site works.</div>`;
+  const s = sel.spot;
+  const look = compassWord(bearing(s.lat, s.lon, l.pad.lat, l.pad.lon));
+  return `
+  <div class="spot-tile">
+    <div class="st-info">
+      <div class="st-name"><span>${esc(s.name)}</span><span class="cost ${s.cost === "free" ? "free" : ""}">${esc(costLabel(s.cost))}</span></div>
+      <div class="st-meta">${s.fromYou != null ? `<b>${esc(fmtMi(s.fromYou))} mi</b> away · ` : ""}${esc(fmtMi(s.fromPad))} mi to pad · look ${esc(look)}</div>
+      <div class="st-note">${esc(s.notes)}</div>
+      ${sel.all.length > 1 ? `<div class="st-nav">
+        <button class="nav-btn" data-spot-step="-1" aria-label="Previous spot">${ICON.prev}</button>
+        <span>${sel.index + 1} of ${sel.all.length}</span>
+        <button class="nav-btn" data-spot-step="1" aria-label="Next spot">${ICON.next}</button>
+      </div>` : ""}
+    </div>
+    <a class="go-btn" href="${dirUrl(s)}" target="_blank" rel="noopener" aria-label="Directions to ${esc(s.name)}">${ICON.go}<span>Go</span></a>
+  </div>`;
+}
+
 function bodyHtml(l) {
-  const mi = distMi(l);
-  const clock = bigClock(l);
-  const look = state.loc ? compassWord(bearing(state.loc.lat, state.loc.lon, l.pad.lat, l.pad.lon)) : "–";
-  const spot = bestSpot(l);
-  const b = spot?.best;
-  const dirUrl = s => isIOS ? `https://maps.apple.com/?daddr=${s.lat},${s.lon}&q=${encodeURIComponent(s.name)}` : `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}`;
   return `
   <div class="body-inner">
-    ${clock ? `<div class="cd-big mono" data-big="${esc(l.id)}">${esc(clock)}</div>` : `<div class="cd-big soft">${esc(whenCell(l).big)}</div>`}
     <div class="cd-when">${esc(whenLine(l))}</div>
-    <div class="facts">
-      <div><b>${esc(padShort(l.pad.name) || "–")}</b><span>Pad</span></div>
-      <div><b>${mi != null ? esc(fmtMi(mi)) + " mi" : "–"}</b><span>Away</span></div>
-      <div><b>${esc(look)}</b><span>Look</span></div>
-    </div>
     <div class="mini-map" id="map-${esc(l.id)}"></div>
-    ${b ? `<a class="spot-line" href="${dirUrl(b)}" target="_blank" rel="noopener">
-        <span style="font-size:18px">📍</span>
-        <span class="t"><b>${esc(b.name)}</b>${esc(b.cost === "free" ? "Free" : b.cost === "ticketed" ? "Tickets" : "Fee")} · ${esc(fmtMi(b.fromPad))} mi from pad${b.fromYou != null ? ` · ${esc(fmtMi(b.fromYou))} mi from you` : ""}</span>
-        <span class="go">Go ›</span></a>` : ""}
+    <div data-tile="${esc(l.id)}">${spotTileHtml(l)}</div>
     <div class="btns">
-      <a class="btn primary" data-view href="#/view/${encodeURIComponent(l.id)}">◎ Viewfinder</a>
-      <button class="btn icon" data-remind aria-label="Remind me">🔔</button>
-      <button class="btn icon" data-share aria-label="Share">↗</button>
+      <a class="btn primary" data-view href="#/view/${encodeURIComponent(l.id)}">${ICON.scope}<span>Viewfinder</span></a>
+      <button class="btn icon" data-remind aria-label="Remind me">${ICON.bell}</button>
+      <button class="btn icon" data-share aria-label="Share">${ICON.share}</button>
     </div>
     <div class="wx" id="wx-${esc(l.id)}">${l.weatherProbability != null ? `${Math.round(l.weatherProbability)}% chance of good launch weather` : ""}</div>
   </div>`;
+}
+
+// Change the selected spot: refresh the tile and the map pins, and bring it into view.
+function selectSpot(l, spotId, { pan = true } = {}) {
+  state.spotSel = { ...(state.spotSel || {}), [l.id]: spotId };
+  const tile = document.querySelector(`[data-tile="${CSS.escape(l.id)}"]`);
+  if (tile) tile.innerHTML = spotTileHtml(l);
+  if (map && map._lbId === l.id && map._lbMarkers) {
+    for (const [id, m] of Object.entries(map._lbMarkers)) m.setIcon(map._lbPin(id === spotId ? "spot sel" : "spot", id === spotId ? 26 : 18));
+    const m = map._lbMarkers[spotId];
+    if (pan && m && !map.getBounds().pad(-0.15).contains(m.getLatLng())) map.panTo(m.getLatLng());
+    m?.setZIndexOffset(1000);
+  }
 }
 
 function renderList({ keepMap = false } = {}) {
@@ -322,8 +366,15 @@ function onListClick(e) {
   if (e.target.closest("[data-view]") && typeof window.DeviceOrientationEvent?.requestPermission === "function") {
     DeviceOrientationEvent.requestPermission().catch(() => {});
   }
-  const t = e.target.closest("[data-toggle],[data-scope],[data-loc],[data-retry],[data-remind],[data-share]");
+  const t = e.target.closest("[data-toggle],[data-scope],[data-loc],[data-retry],[data-remind],[data-share],[data-spot-step]");
   if (!t) return;
+  if (t.dataset.spotStep) {
+    const l = findLaunch(t.closest(".row").dataset.id);
+    const sel = l && selectedSpot(l);
+    if (!sel) return;
+    const n = sel.all.length;
+    return selectSpot(l, sel.all[(sel.index + Number(t.dataset.spotStep) + n) % n].id);
+  }
   if (t.hasAttribute("data-toggle")) return toggle(t.closest(".row").dataset.id);
   if (t.dataset.scope) {
     if (t.dataset.scope === "near" && !state.loc) { openLocationSheet(); }
@@ -431,26 +482,31 @@ async function drawMap(l) {
   const el = document.getElementById(`map-${l.id}`);
   if (!el || state.open !== l.id || el._leaflet_id) return;
   destroyMap();
-  map = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false, dragging: !L.Browser.mobile, tap: false });
+  map = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false, tap: false });
   map._lbId = l.id;
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(map);
-  const pin = (cls, txt = "", size = 18) => L.divIcon({ className: "", html: `<div class="pin ${cls}">${txt}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+  const pin = (cls, size = 18) => L.divIcon({ className: "", html: `<div class="pin ${cls}"></div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+  map._lbPin = pin;
   const pts = [[l.pad.lat, l.pad.lon]];
   if (l.trajectory?.azimuthDeg != null) {
     const line = [0, 15, 30, 45].map(km => { const p = destination(l.pad.lat, l.pad.lon, l.trajectory.azimuthDeg, km); return [p.lat, p.lon]; });
-    L.polyline(line, { color: "#ffbd3d", weight: 3, dashArray: "2 7", lineCap: "round", opacity: 0.95 }).addTo(map);
+    L.polyline(line, { color: "#ffbd3d", weight: 3, dashArray: "2 7", lineCap: "round", opacity: 0.95, interactive: false }).addTo(map);
   }
-  L.marker([l.pad.lat, l.pad.lon], { icon: pin("pad", "", 14) }).addTo(map);
-  const spots = bestSpot(l)?.all || [];
-  spots.slice(0, 6).forEach(s => {
-    L.marker([s.lat, s.lon], { icon: pin("spot") }).addTo(map).bindPopup(esc(s.name));
+  L.marker([l.pad.lat, l.pad.lon], { icon: pin("pad", 14), keyboard: false }).addTo(map).bindTooltip(esc(padShort(l.pad.name)), { direction: "top", offset: [0, -8] });
+  const sel = selectedSpot(l);
+  map._lbMarkers = {};
+  for (const s of sel?.all || []) {
+    const on = s.id === sel.spot.id;
+    const m = L.marker([s.lat, s.lon], { icon: pin(on ? "spot sel" : "spot", on ? 26 : 18), title: s.name, zIndexOffset: on ? 1000 : 0 }).addTo(map);
+    m.on("click", () => selectSpot(l, s.id, { pan: false }));
+    map._lbMarkers[s.id] = m;
     if (s.fromPad < 25) pts.push([s.lat, s.lon]);
-  });
+  }
   if (state.loc && distanceKm(state.loc.lat, state.loc.lon, l.pad.lat, l.pad.lon) < 45) {
-    L.marker([state.loc.lat, state.loc.lon], { icon: pin("me", "", 14) }).addTo(map);
+    L.marker([state.loc.lat, state.loc.lon], { icon: pin("me", 14), interactive: false }).addTo(map);
     pts.push([state.loc.lat, state.loc.lon]);
   }
-  if (pts.length > 1) map.fitBounds(pts, { padding: [18, 18], maxZoom: 12 });
+  if (pts.length > 1) map.fitBounds(pts, { padding: [22, 22], maxZoom: 12 });
   else map.setView(pts[0], 10);
 }
 
@@ -488,7 +544,7 @@ function addToCalendar(l) {
   const e = s => String(s || "").replace(/\\/g, "\\\\").replace(/[,;]/g, m => "\\" + m).replace(/\n/g, "\\n");
   const timed = hasTime(l) || TIME_APPROX.has(l.netPrecision);
   const end = timed ? new Date(d.getTime() + 3600000) : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
-  const spot = bestSpot(l)?.best;
+  const spot = selectedSpot(l)?.spot;
   const ics = [
     "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//LaunchBuddy//EN", "METHOD:PUBLISH", "BEGIN:VEVENT",
     `UID:${l.id}@launchbuddy`, `DTSTAMP:${utc(new Date())}`,
