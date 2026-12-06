@@ -74,6 +74,9 @@ export async function loadFeed() {
   // Worker is down, stale, or only has the lagging dev mirror: get fresh data from this phone.
   const direct = await loadDirect(errors);
   if (direct) {
+    // Keep the worker's development test launches, if any.
+    const tests = (workerFeed?.launches || []).filter(l => l.isTest);
+    if (tests.length) direct.launches = [...tests, ...direct.launches.filter(l => !l.isTest)];
     save(direct);
     return { feed: direct, via: "direct" };
   }

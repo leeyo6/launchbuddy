@@ -1,5 +1,5 @@
 import { loadFeed, cachedFeed } from "./feed.js";
-import { distanceKm, kmToMi, bearing, compassWord, lighting, visibility, destination } from "./geo.js";
+import { distanceKm, kmToMi, bearing, compassWord, destination } from "./geo.js";
 import { mountViewer } from "./viewer.js";
 
 // ---------------------------------------------------------------- state
@@ -7,590 +7,454 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
 };
+const NEARBY_MI = 250;
 
 const state = {
   feed: cachedFeed(),
   via: null,
   loading: true,
-  error: null,
   lastSync: 0,
   spots: [],
   cities: [],
-  loc: LS.get("lb_loc", null), // { lat, lon, label, mode: "gps" | "city" }
-  filters: Object.assign({ when: "all", dist: 0, region: "all" }, LS.get("lb_filters", {})),
+  loc: LS.get("lb_loc", null),            // { lat, lon, label, mode: "gps" | "city" }
+  scope: LS.get("lb_scope", "us"),        // "us" | "near" | "world"
+  open: null,                              // id of the expanded launch
+  userClosed: false,                       // user collapsed everything on purpose
+  picked: false,                           // user chose a row (otherwise we keep the top one open)
 };
-let teardown = null; // cleanup for the current screen
-let tickTimer = null;
+let teardown = null, tickTimer = null, map = null;
 
 const app = document.getElementById("app");
 const sheetRoot = document.getElementById("sheet-root");
 
-// ---------------------------------------------------------------- utils
+// ---------------------------------------------------------------- helpers
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const $ = (sel, el = document) => el.querySelector(sel);
 const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const netMs = l => new Date(l.net).getTime();
+const TIME_PRECISE = new Set(["Second", "Minute"]);
+const TIME_APPROX = new Set(["Hour", "Morning (local)", "Afternoon (local)"]);
+const hasTime = l => TIME_PRECISE.has(l.netPrecision) || (!l.netPrecision && l.firm);
+const hasDay = l => hasTime(l) || TIME_APPROX.has(l.netPrecision) || l.netPrecision === "Day";
+const done = l => ["Success", "Failure", "Partial Failure"].includes(l.status.abbrev);
 
 function toast(msg) {
   const t = document.createElement("div");
   t.className = "toast";
   t.textContent = msg;
   document.body.appendChild(t);
-  setTimeout(() => t.remove(), 2600);
+  setTimeout(() => t.remove(), 2400);
 }
 
-const TIME_PRECISE = new Set(["Second", "Minute"]);
-const TIME_APPROX = new Set(["Hour", "Morning (local)", "Afternoon (local)"]);
-const hasDay = l => TIME_PRECISE.has(l.netPrecision) || TIME_APPROX.has(l.netPrecision) || l.netPrecision === "Day" || (!l.netPrecision && l.firm);
-const hasTime = l => TIME_PRECISE.has(l.netPrecision) || (!l.netPrecision && l.firm);
-const netMs = l => new Date(l.net).getTime();
+function title(l) {
+  const m = l.mission || l.name.split("|").pop().trim();
+  return m.replace(/\s*\(TEST\)$/i, "").replace(/-TEST$/i, "");
+}
+function padShort(name = "") {
+  return name
+    .replace(/^Space Launch Complex /i, "SLC-")
+    .replace(/^Launch Complex /i, "LC-")
+    .replace(/^Launch Area /i, "LA-")
+    .replace(/^Rocket Lab Launch Complex /i, "RL LC-")
+    .replace(/^Orbital Launch Mount[^,]*/i, "Starbase OLM")
+    .replace(/^Launch Pad /i, "Pad ");
+}
+const siteShort = (l) => (l.region?.name || "").replace(/, (FL|CA|TX|VA|AK)$/, "").replace(/, People's Republic of China$/, ", China");
+const fmtMi = mi => (mi == null ? "–" : mi < 10 ? mi.toFixed(1) : Math.round(mi).toLocaleString());
+const distMi = l => (state.loc && l.pad.lat != null ? kmToMi(distanceKm(state.loc.lat, state.loc.lon, l.pad.lat, l.pad.lon)) : null);
 
-function statusClass(abbrev) {
-  const a = (abbrev || "").toLowerCase();
-  if (a === "go") return "s-go";
-  if (a === "tbc") return "s-tbc";
-  if (a === "hold") return "s-hold";
-  if (a === "in flight") return "s-flight";
-  if (a === "success") return "s-success";
-  if (a.includes("fail")) return "s-failure";
-  return "s-tbd";
+function clockParts(sec) {
+  const a = Math.abs(Math.round(sec));
+  return { d: Math.floor(a / 86400), h: Math.floor((a % 86400) / 3600), m: Math.floor((a % 3600) / 60), s: a % 60 };
 }
-function statusLabel(l) {
-  const a = l.status.abbrev;
-  if (a === "TBC") return "Likely";
-  if (a === "In Flight") return "In flight";
-  if (a === "Partial Failure") return "Partial fail";
-  return a;
-}
+const p2 = n => String(n).padStart(2, "0");
 
-function fmtTime(d, tz) {
-  return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", ...(tz ? { timeZone: tz, timeZoneName: "short" } : {}) });
-}
-function fmtDay(d, tz, opts = {}) {
-  return d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", ...(tz ? { timeZone: tz } : {}), ...opts });
-}
-
-// When it launches, worded honestly for how precise the date is.
-function whenText(l, { long = false } = {}) {
+// Left column of a row: the one thing that matters at a glance.
+function whenCell(l, now = Date.now()) {
+  const sec = (netMs(l) - now) / 1000;
   const d = new Date(l.net);
-  const p = l.netPrecision;
-  if (hasTime(l)) return `${fmtDay(d)}, ${fmtTime(d)}`;
-  if (TIME_APPROX.has(p)) {
-    if (p === "Morning (local)") return `${fmtDay(d, l.region.tz || undefined)}, morning`;
-    if (p === "Afternoon (local)") return `${fmtDay(d, l.region.tz || undefined)}, afternoon`;
-    return `${fmtDay(d)}, around ${d.toLocaleTimeString([], { hour: "numeric" })}`;
+  const { d: D, h, m, s } = clockParts(sec);
+  if (done(l)) return { big: "Done", small: `${h ? h + "h " : ""}${m}m ago`, live: false };
+  if (!hasTime(l)) {
+    return { big: d.toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" }), small: TIME_APPROX.has(l.netPrecision) ? "time approx." : "time TBD", live: false };
   }
-  if (p === "Day") return `${fmtDay(d, "UTC")}${long ? " (time not set yet)" : ""}`;
-  if (p === "Week") return `Week of ${fmtDay(d, "UTC", { weekday: undefined })}`;
-  if (p === "Month") return d.toLocaleDateString([], { month: "long", year: "numeric", timeZone: "UTC" });
-  if (p && p.startsWith("Quarter")) return `Q${p.slice(-1)} ${d.getUTCFullYear()}`;
-  if (p === "First Half" || p === "1st Half") return `First half of ${d.getUTCFullYear()}`;
-  if (p === "Second Half" || p === "2nd Half") return `Second half of ${d.getUTCFullYear()}`;
-  if (p === "Year" || p === "Fiscal Year") return `Sometime in ${d.getUTCFullYear()}`;
-  return fmtDay(d);
+  if (sec < 0 && sec > -3600) return { big: `T+${m}:${p2(s)}`, small: "in flight", live: true };
+  if (sec <= 3600) return { big: `${m}:${p2(s)}`, small: "T-minus", live: true };
+  if (D === 0) return { big: `${h}h ${p2(m)}m`, small: d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }), live: false };
+  const day = D === 1 ? "Tomorrow" : d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  return { big: D === 1 ? "Tmrw" : d.toLocaleDateString([], { month: "short", day: "numeric" }), small: `${D === 1 ? "" : d.toLocaleDateString([], { weekday: "short" }) + " "}${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`, live: false, day };
 }
 
-function countdownShort(l, now = Date.now()) {
-  if (!hasDay(l)) return "";
-  const s = Math.round((netMs(l) - now) / 1000);
-  const a = Math.abs(s);
-  const d = Math.floor(a / 86400), h = Math.floor((a % 86400) / 3600), m = Math.floor((a % 3600) / 60), sec = a % 60;
-  if (s < 0) {
-    if (a < 3600) return `${m}m ago`;
-    if (a < 86400) return `${h}h ago`;
-    return `${d}d ago`;
+function bigClock(l, now = Date.now()) {
+  if (!hasTime(l)) return null;
+  const sec = (netMs(l) - now) / 1000;
+  const { d, h, m, s } = clockParts(sec);
+  return `T${sec > 0 ? "−" : "+"}${d ? d + "d " : ""}${d || h ? p2(h) + ":" : ""}${p2(m)}:${p2(s)}`;
+}
+
+function whenLine(l) {
+  const d = new Date(l.net);
+  if (hasTime(l)) {
+    const today = new Date().toDateString() === d.toDateString();
+    const tmrw = new Date(Date.now() + 86400000).toDateString() === d.toDateString();
+    const day = today ? "Today" : tmrw ? "Tomorrow" : d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+    const ws = l.windowStart && l.windowEnd && l.windowEnd !== l.windowStart
+      ? ` · window until ${new Date(l.windowEnd).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
+    return `${day} at ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}${ws}`;
   }
-  if (!hasTime(l)) return d >= 1 ? `in ${d}d` : "today";
-  if (d > 0) return `in ${d}d ${h}h`;
-  if (h > 0) return `in ${h}h ${m}m`;
-  return `in ${m}:${String(sec).padStart(2, "0")}`;
-}
-
-function countdownBig(l, now = Date.now()) {
-  const s = Math.round((netMs(l) - now) / 1000);
-  const a = Math.abs(s);
-  const d = Math.floor(a / 86400), h = Math.floor((a % 86400) / 3600), m = Math.floor((a % 3600) / 60), sec = a % 60;
-  const hms = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-  return `T${s > 0 ? "−" : "+"}${d > 0 ? d + "d " : ""}${hms}`;
-}
-
-function distanceTo(l) {
-  if (!state.loc || l.pad.lat == null) return null;
-  return kmToMi(distanceKm(state.loc.lat, state.loc.lon, l.pad.lat, l.pad.lon));
-}
-const fmtMi = mi => (mi == null ? "" : mi < 10 ? `${mi.toFixed(1)} mi` : `${Math.round(mi).toLocaleString()} mi`);
-
-function shortRegion(name = "") {
-  return name.replace(/, People's Republic of China$/, ", China").replace(/, Republic of Kazakhstan$/, ", Kazakhstan")
-    .replace(/, Federative Republic of Brazil$/, ", Brazil");
+  if (l.netPrecision === "Day") return `${d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" })} · time not set yet`;
+  return `${d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })} · approximate time`;
 }
 
 // ---------------------------------------------------------------- data
-async function sync({ quiet = false } = {}) {
+async function sync() {
   if (state.syncing) return;
   state.syncing = true;
   state.lastSync = Date.now();
-  const cur = route();
-  const before = cur.name === "launch" ? findLaunch(cur.id) : null;
   const r = await loadFeed();
   state.syncing = false;
-  const wasLoading = state.loading;
+  const first = state.loading;
   state.loading = false;
-  if (r.feed) state.feed = r.feed;
   state.via = r.via;
-  state.error = r.error || null;
-  // On a launch page, only redraw if that launch actually changed (keeps the map and scroll steady).
-  if (cur.name === "launch" && quiet && !wasLoading) {
-    const after = findLaunch(cur.id);
-    if (before && after && before.lastUpdated === after.lastUpdated && before.status.abbrev === after.status.abbrev) return;
-  }
-  rerender();
+  if (r.feed) state.feed = r.feed;
+  if (route().name === "view") return;
+  if (first) renderShell();
+  else renderList({ keepMap: true });
 }
 
 async function loadSpots() {
   try {
-    const res = await fetch("data/spots.json", { cache: "no-cache" });
-    const data = await res.json();
+    const data = await (await fetch("data/spots.json", { cache: "no-cache" })).json();
     state.spots = data.spots || [];
     state.cities = data.cities || [];
-  } catch { /* spots are a bonus; the app works without them */ }
+  } catch { /* optional */ }
 }
 
-function feedAgeText() {
-  if (!state.feed?.fetchedAt) return "";
-  const mins = Math.round((Date.now() - new Date(state.feed.fetchedAt).getTime()) / 60000);
-  return mins < 1 ? "just now" : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`;
+// Which launches to show, in order: US by default, nearest site first, then soonest.
+function visibleLaunches() {
+  const now = Date.now();
+  const all = (state.feed?.launches || []).filter(l => {
+    if (!hasDay(l) || l.pad.lat == null) return false;
+    const t = netMs(l);
+    if (done(l)) return now - t < 3 * 3600000;       // keep just-finished launches for 3 h
+    return t > now - 2 * 3600000;                     // drop stale "Go" entries
+  });
+  const regionMi = new Map();
+  for (const r of state.feed?.regions || []) {
+    if (state.loc && r.lat != null) regionMi.set(r.key, kmToMi(distanceKm(state.loc.lat, state.loc.lon, r.lat, r.lon)));
+  }
+  const rMi = l => regionMi.get(l.region.key) ?? distMi(l);
+  let list = all;
+  if (state.scope === "us") list = all.filter(l => l.location.country === "US");
+  if (state.scope === "near") list = state.loc ? all.filter(l => (rMi(l) ?? Infinity) <= NEARBY_MI) : all.filter(l => l.location.country === "US");
+  return list.sort((a, b) => {
+    if (state.loc && state.scope !== "world") {
+      const da = Math.round((rMi(a) ?? 1e9) / 25), db = Math.round((rMi(b) ?? 1e9) / 25);
+      if (da !== db) return da - db;
+    }
+    return netMs(a) - netMs(b);
+  });
+}
+
+// ---------------------------------------------------------------- shell
+function renderShell() {
+  app.innerHTML = `
+  <div class="shell">
+    <header class="hdr">
+      <div class="brand">${LOGO}<span>LaunchBuddy</span></div>
+      <button class="loc" data-loc></button>
+    </header>
+    <div class="seg" role="group" aria-label="Which launches">
+      <button data-scope="us">US</button><button data-scope="near">Near me</button><button data-scope="world">World</button>
+    </div>
+    <main class="list" id="list"></main>
+  </div>`;
+  app.onclick = onListClick;
+  renderList();
+}
+
+function renderHeader() {
+  const loc = app.querySelector("[data-loc]");
+  if (!loc) return;
+  loc.className = "loc" + (state.loc ? " on" : "");
+  loc.innerHTML = `<i></i>${esc(state.loc?.label || "Set location")}`;
+  app.querySelectorAll("[data-scope]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.scope === state.scope)));
+}
+
+function rowHtml(l) {
+  const w = whenCell(l);
+  const mi = distMi(l);
+  const open = state.open === l.id;
+  const status = l.status.abbrev;
+  const pill = l.isTest ? `<span class="pill test">Test</span>`
+    : status === "Hold" ? `<span class="pill hold">Hold</span>`
+    : done(l) ? `<span class="pill done">${esc(status)}</span>` : "";
+  return `
+  <section class="row ${open ? "open" : ""}" data-id="${esc(l.id)}">
+    <button class="row-head" data-toggle aria-expanded="${open}">
+      <div class="when-col"><div class="when-big mono ${w.live ? "live" : ""}" data-w="${esc(l.id)}">${esc(w.big)}</div><div class="when-small" data-ws="${esc(l.id)}">${esc(w.small)}</div></div>
+      <div class="mid"><div class="name"><span style="overflow:hidden;text-overflow:ellipsis">${esc(title(l))}</span>${pill}</div>
+        <div class="sub">${esc([l.rocket?.replace(/ Block 5$/, ""), padShort(l.pad.name), siteShort(l)].filter(Boolean).join(" · "))}</div></div>
+      <div class="mi">${mi != null ? `${esc(fmtMi(mi))}<span>mi</span>` : ""}</div>
+    </button>
+    <div class="row-body"><div>${open ? bodyHtml(l) : ""}</div></div>
+  </section>`;
+}
+
+function bestSpot(l) {
+  const spots = state.spots.filter(s => s.region === l.region.key);
+  if (!spots.length) return null;
+  const near = state.loc && distMi(l) != null && distMi(l) < 80;
+  const ranked = spots.map(s => ({
+    ...s,
+    fromYou: state.loc ? kmToMi(distanceKm(state.loc.lat, state.loc.lon, s.lat, s.lon)) : null,
+    fromPad: kmToMi(distanceKm(s.lat, s.lon, l.pad.lat, l.pad.lon)),
+  }));
+  // Nearby: the closest good spot to you. Visitors planning: the closest free spot to the pad.
+  ranked.sort((a, b) => near ? (a.fromYou - b.fromYou) : ((a.cost === "free" ? 0 : 10) + a.fromPad) - ((b.cost === "free" ? 0 : 10) + b.fromPad));
+  return { best: ranked[0], all: ranked };
+}
+
+function bodyHtml(l) {
+  const mi = distMi(l);
+  const clock = bigClock(l);
+  const look = state.loc ? compassWord(bearing(state.loc.lat, state.loc.lon, l.pad.lat, l.pad.lon)) : "–";
+  const spot = bestSpot(l);
+  const b = spot?.best;
+  const dirUrl = s => isIOS ? `https://maps.apple.com/?daddr=${s.lat},${s.lon}&q=${encodeURIComponent(s.name)}` : `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}`;
+  return `
+  <div class="body-inner">
+    ${clock ? `<div class="cd-big mono" data-big="${esc(l.id)}">${esc(clock)}</div>` : `<div class="cd-big soft">${esc(whenCell(l).big)}</div>`}
+    <div class="cd-when">${esc(whenLine(l))}</div>
+    <div class="facts">
+      <div><b>${esc(padShort(l.pad.name) || "–")}</b><span>Pad</span></div>
+      <div><b>${mi != null ? esc(fmtMi(mi)) + " mi" : "–"}</b><span>Away</span></div>
+      <div><b>${esc(look)}</b><span>Look</span></div>
+    </div>
+    <div class="mini-map" id="map-${esc(l.id)}"></div>
+    ${b ? `<a class="spot-line" href="${dirUrl(b)}" target="_blank" rel="noopener">
+        <span style="font-size:18px">📍</span>
+        <span class="t"><b>${esc(b.name)}</b>${esc(b.cost === "free" ? "Free" : b.cost === "ticketed" ? "Tickets" : "Fee")} · ${esc(fmtMi(b.fromPad))} mi from pad${b.fromYou != null ? ` · ${esc(fmtMi(b.fromYou))} mi from you` : ""}</span>
+        <span class="go">Go ›</span></a>` : ""}
+    <div class="btns">
+      <a class="btn primary" href="#/view/${encodeURIComponent(l.id)}">◎ Viewfinder</a>
+      <button class="btn icon" data-remind aria-label="Remind me">🔔</button>
+      <button class="btn icon" data-share aria-label="Share">↗</button>
+    </div>
+    <div class="wx" id="wx-${esc(l.id)}">${l.weatherProbability != null ? `${Math.round(l.weatherProbability)}% chance of good launch weather` : ""}</div>
+  </div>`;
+}
+
+function renderList({ keepMap = false } = {}) {
+  renderHeader();
+  const listEl = document.getElementById("list");
+  if (!listEl) return;
+  const prevScroll = listEl.scrollTop;
+  const launches = visibleLaunches();
+
+  // Open the top launch by default so the first screen already answers "when / where".
+  if (!state.userClosed && launches.length && (!state.picked || !launches.some(l => l.id === state.open))) state.open = launches[0].id;
+
+  let html = "";
+  if (!state.loc) html += `<div class="notice">📍 <span>See <b>how far</b> each launch is and where to watch.</span><button class="btn" data-loc>Set</button></div>`;
+  if (state.feed && state.via === "cache") html += `<div class="notice warn">⚠️ <span>Offline: showing saved launches.</span><button class="btn" data-retry>Retry</button></div>`;
+
+  if (!state.feed && state.loading) html += `<div class="skel"></div><div class="skel"></div><div class="skel"></div>`;
+  else if (!state.feed) html += `<div class="empty"><div class="big">📡</div>Can't reach launch data right now.<br><button class="btn" data-retry>Try again</button></div>`;
+  else if (!launches.length) html += `<div class="empty"><div class="big">🌙</div>No launches ${state.scope === "near" ? `within ${NEARBY_MI} miles` : "scheduled"} right now.<br><button class="btn" data-scope="${state.scope === "near" ? "us" : "world"}">Show ${state.scope === "near" ? "all US" : "worldwide"}</button></div>`;
+  else html += launches.map(rowHtml).join("");
+
+  if (state.feed) {
+    const mins = Math.round((Date.now() - new Date(state.feed.fetchedAt).getTime()) / 60000);
+    html += `<div class="foot">Data: <a href="https://thespacedevs.com/llapi" target="_blank" rel="noopener">Launch Library 2</a> · updated ${mins < 1 ? "just now" : mins + " min ago"}<br>Launch times change often. Check again on the day.</div>`;
+  }
+
+  const openId = state.open;
+  if (!(keepMap && map && map._lbId === openId)) destroyMap();
+  const keptMap = map ? document.getElementById(`map-${openId}`) : null;
+  listEl.innerHTML = html;
+  listEl.scrollTop = prevScroll;
+  if (openId) {
+    const slot = document.getElementById(`map-${openId}`);
+    if (slot && keptMap && map) { slot.replaceWith(keptMap); map.invalidateSize(); }
+    else if (slot) drawMap(findLaunch(openId));
+    loadForecast(findLaunch(openId));
+  }
+  startTicker();
+}
+
+const findLaunch = id => state.feed?.launches.find(l => l.id === id) || null;
+
+function toggle(id) {
+  const listEl = document.getElementById("list");
+  const prev = state.open;
+  state.open = prev === id ? null : id;
+  state.userClosed = state.open === null;
+  state.picked = true;
+  history.replaceState(null, "", state.open ? `#/l/${encodeURIComponent(state.open)}` : "#/");
+  destroyMap();
+  // Update only the two affected rows so the animation is smooth.
+  for (const rid of [prev, state.open]) {
+    if (!rid) continue;
+    const row = listEl.querySelector(`.row[data-id="${CSS.escape(rid)}"]`);
+    const l = findLaunch(rid);
+    if (!row || !l) continue;
+    const open = rid === state.open;
+    const body = row.querySelector(".row-body > div");
+    if (open) body.innerHTML = bodyHtml(l);
+    row.classList.toggle("open", open);
+    row.querySelector("[data-toggle]").setAttribute("aria-expanded", String(open));
+    if (!open) setTimeout(() => { if (state.open !== rid) body.innerHTML = ""; }, 380);
+  }
+  if (state.open) {
+    const l = findLaunch(state.open);
+    const row = listEl.querySelector(`.row[data-id="${CSS.escape(state.open)}"]`);
+    drawMap(l);
+    loadForecast(l);
+    setTimeout(() => {
+      const r = row.getBoundingClientRect(), lr = listEl.getBoundingClientRect();
+      if (r.bottom > lr.bottom || r.top < lr.top) listEl.scrollBy({ top: r.top - lr.top - 8, behavior: "smooth" });
+    }, 360);
+  }
+}
+
+function onListClick(e) {
+  const t = e.target.closest("[data-toggle],[data-scope],[data-loc],[data-retry],[data-remind],[data-share]");
+  if (!t) return;
+  if (t.hasAttribute("data-toggle")) return toggle(t.closest(".row").dataset.id);
+  if (t.dataset.scope) {
+    if (t.dataset.scope === "near" && !state.loc) { openLocationSheet(); }
+    state.scope = t.dataset.scope;
+    LS.set("lb_scope", state.scope);
+    state.userClosed = false;
+    state.picked = false;
+    state.open = null;
+    document.getElementById("list").scrollTop = 0;
+    return renderList();
+  }
+  if (t.hasAttribute("data-loc")) return openLocationSheet();
+  if (t.hasAttribute("data-retry")) { state.loading = true; renderList(); return sync(); }
+  const l = findLaunch(t.closest(".row")?.dataset.id);
+  if (!l) return;
+  if (t.hasAttribute("data-remind")) addToCalendar(l);
+  if (t.hasAttribute("data-share")) shareLaunch(l);
+}
+
+function startTicker() {
+  clearInterval(tickTimer);
+  tickTimer = setInterval(() => {
+    const now = Date.now();
+    document.querySelectorAll("[data-w]").forEach(el => {
+      const l = findLaunch(el.dataset.w);
+      if (!l) return;
+      const w = whenCell(l, now);
+      el.textContent = w.big;
+      el.classList.toggle("live", w.live);
+      const s = document.querySelector(`[data-ws="${CSS.escape(l.id)}"]`);
+      if (s) s.textContent = w.small;
+    });
+    document.querySelectorAll("[data-big]").forEach(el => {
+      const l = findLaunch(el.dataset.big);
+      if (l) el.textContent = bigClock(l, now) || "";
+    });
+  }, 1000);
 }
 
 // ---------------------------------------------------------------- location
 function setLoc(loc) {
   state.loc = loc;
   LS.set("lb_loc", loc);
-  if (!loc && state.filters.dist) { state.filters.dist = 0; LS.set("lb_filters", state.filters); }
-  rerender();
+  state.open = null;
+  state.userClosed = false;
+  state.picked = false;
+  renderList();
 }
 
 function requestGps({ silent = false } = {}) {
-  if (!navigator.geolocation) { if (!silent) toast("Location isn't available on this device"); return; }
+  if (!navigator.geolocation) { if (!silent) toast("Location isn't available"); return; }
   navigator.geolocation.getCurrentPosition(
-    pos => setLoc({ lat: pos.coords.latitude, lon: pos.coords.longitude, label: "My location", mode: "gps", at: Date.now() }),
-    () => { if (!silent) toast("Location blocked. Pick a city instead."); },
-    { enableHighAccuracy: false, timeout: 10000, maximumAge: 10 * 60 * 1000 }
+    p => setLoc({ lat: p.coords.latitude, lon: p.coords.longitude, label: "My location", mode: "gps" }),
+    () => { if (!silent) toast("Location is off. Pick a city instead."); },
+    { timeout: 10000, maximumAge: 600000 }
   );
 }
 
 async function refreshGpsIfAllowed() {
   if (state.loc?.mode !== "gps") return;
-  try {
-    const p = await navigator.permissions?.query({ name: "geolocation" });
-    if (p && p.state === "granted") requestGps({ silent: true });
-  } catch { /* Safari before 16 has no permissions API */ }
+  try { if ((await navigator.permissions?.query({ name: "geolocation" }))?.state === "granted") requestGps({ silent: true }); } catch { /* ignore */ }
 }
 
 function openLocationSheet() {
   const cur = state.loc;
-  openSheet(`
+  sheetRoot.innerHTML = `<div class="sheet-bg"><div class="sheet" role="dialog" aria-modal="true">
     <h3>Where are you watching from?</h3>
     <button class="opt ${cur?.mode === "gps" ? "sel" : ""}" data-gps>📍 Use my current location</button>
     ${state.cities.map((c, i) => `<button class="opt ${cur?.label === c.name ? "sel" : ""}" data-city="${i}">${esc(c.name)}</button>`).join("")}
-    ${cur ? `<button class="opt" data-clear><span class="muted">Clear location</span></button>` : ""}
-  `, sheet => {
-    sheet.addEventListener("click", e => {
-      const b = e.target.closest("button");
-      if (!b) return;
-      if (b.hasAttribute("data-gps")) requestGps();
-      else if (b.dataset.city) { const c = state.cities[+b.dataset.city]; setLoc({ lat: c.lat, lon: c.lon, label: c.name, mode: "city" }); }
-      else if (b.hasAttribute("data-clear")) setLoc(null);
-      closeSheet();
-    });
-  });
-}
-
-function openSheet(html, bind) {
-  sheetRoot.innerHTML = `<div class="sheet-backdrop"><div class="sheet" role="dialog" aria-modal="true">${html}</div></div>`;
-  const bd = sheetRoot.firstElementChild;
-  bd.addEventListener("click", e => { if (e.target === bd) closeSheet(); });
-  bind?.(bd.firstElementChild);
-}
-function closeSheet() { sheetRoot.innerHTML = ""; }
-
-// ---------------------------------------------------------------- list screen
-function filteredLaunches() {
-  const f = state.filters;
-  const now = Date.now();
-  const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
-  const endOfToday = startOfToday.getTime() + 86400000;
-  return (state.feed?.launches || []).filter(l => {
-    if (f.region === "us" && l.location.country !== "US") return false;
-    if (f.region !== "all" && f.region !== "us" && l.region.key !== f.region) return false;
-    if (f.dist && state.loc) {
-      const mi = distanceTo(l);
-      if (mi == null || mi > f.dist) return false;
-    }
-    if (f.when !== "all") {
-      if (!hasDay(l)) return false;
-      const t = netMs(l);
-      if (f.when === "today" && !(t >= startOfToday.getTime() - 3 * 3600000 && t < endOfToday)) return false;
-      if (f.when === "week" && t > now + 7 * 86400000) return false;
-    }
-    return true;
-  });
-}
-
-function groupLaunches(list) {
-  const now = Date.now();
-  const sod = new Date(); sod.setHours(0, 0, 0, 0);
-  const t0 = sod.getTime();
-  const g = { recent: [], today: [], tomorrow: [], week: [], later: [], tbd: [] };
-  for (const l of list) {
-    const t = netMs(l);
-    const a = l.status.abbrev;
-    if ((a === "Success" || a.includes("Fail") || a === "In Flight") && t < now) {
-      if (now - t < 24 * 3600000) g.recent.push(l);
-      continue;
-    }
-    if (!hasDay(l)) { g.tbd.push(l); continue; }
-    if (t < now - 6 * 3600000) continue; // stale "Go" entries long past T-0
-    if (t < t0 + 86400000) g.today.push(l);
-    else if (t < t0 + 2 * 86400000) g.tomorrow.push(l);
-    else if (t < now + 7 * 86400000) g.week.push(l);
-    else g.later.push(l);
-  }
-  const byTime = (a, b) => netMs(a) - netMs(b);
-  Object.values(g).forEach(arr => arr.sort(byTime));
-  g.recent.sort((a, b) => byTime(b, a));
-  return g;
-}
-
-function launchCard(l, { highlight = false } = {}) {
-  const mi = distanceTo(l);
-  const firm = hasTime(l);
-  const img = l.thumbUrl
-    ? `<img class="thumb" src="${esc(l.thumbUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.outerHTML='<div class=&quot;thumb ph&quot;>🚀</div>'">`
-    : `<div class="thumb ph">🚀</div>`;
-  const cd = countdownShort(l);
-  return `
-  <a class="launch-card ${highlight ? "today" : ""}" href="#/launch/${encodeURIComponent(l.id)}">
-    ${img}
-    <div style="min-width:0">
-      <div class="lc-top">
-        <span class="status ${statusClass(l.status.abbrev)}">${esc(statusLabel(l))}</span>
-        ${cd ? `<span class="lc-count mono ${firm ? "" : "soft"}" data-cd="${esc(l.id)}">${esc(cd)}</span>` : ""}
-      </div>
-      <div class="lc-title">${esc(l.mission || l.name)}</div>
-      <div class="lc-sub">${esc([l.rocket, l.provider].filter(Boolean).join(" · "))}</div>
-      <div class="lc-meta">
-        <span><b>${esc(whenText(l))}</b></span>
-        <span>${esc(shortRegion(l.region.name))}</span>
-        ${mi != null ? `<span><b>${esc(fmtMi(mi))}</b> away</span>` : ""}
-      </div>
-    </div>
-  </a>`;
-}
-
-function section(title, arr, opts = {}) {
-  if (!arr.length) return "";
-  return `<div class="section-h"><h2>${esc(title)}</h2><span class="count">${arr.length}</span></div>
-    ${arr.map(l => launchCard(l, opts)).join("")}`;
-}
-
-function regionOptions() {
-  const regions = state.feed?.regions || [];
-  const withDist = regions.map(r => ({ ...r, mi: state.loc && r.lat != null ? kmToMi(distanceKm(state.loc.lat, state.loc.lon, r.lat, r.lon)) : null }));
-  withDist.sort((a, b) => (a.mi != null && b.mi != null ? a.mi - b.mi : b.count - a.count));
-  const f = state.filters.region;
-  return `<option value="all" ${f === "all" ? "selected" : ""}>All sites</option>
-    <option value="us" ${f === "us" ? "selected" : ""}>US sites</option>
-    ${withDist.map(r => `<option value="${esc(r.key)}" ${f === r.key ? "selected" : ""}>${esc(shortRegion(r.name))}${r.mi != null ? ` · ${fmtMi(r.mi)}` : ""} (${r.count})</option>`).join("")}`;
-}
-
-function renderList() {
-  state.tbdOpen = Boolean(window.__lbTbd);
-  const f = state.filters;
-  const feed = state.feed;
-  const chip = (group, val, label, disabled = false) =>
-    `<button class="chip" data-f="${group}" data-v="${val}" aria-pressed="${String(f[group]) === String(val)}" ${disabled ? "disabled" : ""}>${label}</button>`;
-
-  let body = "";
-  if (!feed && state.loading) {
-    body = `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
-  } else if (!feed) {
-    body = `<div class="empty"><div class="big">📡</div>Couldn't reach launch data.<br>Check your connection and try again.<br><br><button class="btn" data-retry>Try again</button></div>`;
-  } else {
-    const g = groupLaunches(filteredLaunches());
-    const total = g.recent.length + g.today.length + g.tomorrow.length + g.week.length + g.later.length + g.tbd.length;
-    if (!total) {
-      body = `<div class="empty"><div class="big">🔭</div>No launches match these filters.<br><br><button class="btn" data-reset>Show everything</button></div>`;
-    } else {
-      body = section("Today", g.today, { highlight: true }) +
-        section("Just launched", g.recent) +
-        section("Tomorrow", g.tomorrow) +
-        section("Next 7 days", g.week) +
-        section("Later", g.later) +
-        (g.tbd.length ? `<details class="tbd" ${state.tbdOpen ? "open" : ""} ontoggle="window.__lbTbd=this.open"><summary><div class="section-h"><h2>Date not set yet</h2><span class="count">${g.tbd.length}</span></div></summary>
-            ${g.tbd.map(l => launchCard(l)).join("")}</details>` : "");
-    }
-  }
-
-  const banners = [];
-  if (!state.loc) banners.push(`<div class="banner info">📍 Add your location to see how far away each launch is.<button class="btn small" data-loc>Set</button></div>`);
-  if (feed && (state.via === "cache" || feed.stale)) banners.push(`<div class="banner warn">⚠️ Showing data from ${esc(feedAgeText())}. Can't reach the live feed right now.<button class="btn small" data-retry>Retry</button></div>`);
-
-  app.innerHTML = `
-  <div class="screen">
-    <div class="topbar">
-      <div class="brand">${LOGO}<span>LaunchBuddy</span></div>
-      <button class="loc-pill ${state.loc ? "on" : ""}" data-loc><span class="dot"></span>${esc(state.loc?.label || "Set location")}</button>
-    </div>
-    <div class="filters">
-      <div class="chip-row">
-        ${chip("when", "all", "Upcoming")}${chip("when", "today", "Today")}${chip("when", "week", "This week")}
-        <span class="sep"></span>
-        <select class="chip-select ${f.region !== "all" ? "active" : ""}" data-region aria-label="Launch site">${regionOptions()}</select>
-      </div>
-      <div class="chip-row">
-        ${chip("dist", 0, "Any distance")}${chip("dist", 50, "≤ 50 mi", !state.loc)}${chip("dist", 150, "≤ 150 mi", !state.loc)}${chip("dist", 500, "≤ 500 mi", !state.loc)}${chip("dist", 1500, "≤ 1,500 mi", !state.loc)}
-      </div>
-    </div>
-    ${banners.join("")}
-    ${body}
-    <div class="footer-note">
-      ${feed ? `Launch data: <a href="https://thespacedevs.com/llapi" target="_blank" rel="noopener">Launch Library 2</a> · updated ${esc(feedAgeText())}` : ""}
-      ${state.syncing ? " · syncing…" : ""}<br>Times shown in your time zone.
-    </div>
-  </div>`;
-
-  app.onclick = e => {
-    const b = e.target.closest("[data-f],[data-loc],[data-retry],[data-reset]");
+  </div></div>`;
+  const bg = sheetRoot.firstElementChild;
+  bg.onclick = e => {
+    if (e.target === bg) return (sheetRoot.innerHTML = "");
+    const b = e.target.closest("button");
     if (!b) return;
-    if (b.dataset.f) {
-      const v = b.dataset.f === "dist" ? Number(b.dataset.v) : b.dataset.v;
-      state.filters[b.dataset.f] = v;
-      LS.set("lb_filters", state.filters);
-      renderList();
-    } else if (b.hasAttribute("data-loc")) openLocationSheet();
-    else if (b.hasAttribute("data-retry")) { state.loading = true; sync(); renderList(); }
-    else if (b.hasAttribute("data-reset")) { state.filters = { when: "all", dist: 0, region: "all" }; LS.set("lb_filters", state.filters); renderList(); }
+    if (b.hasAttribute("data-gps")) requestGps();
+    else if (b.dataset.city) { const c = state.cities[+b.dataset.city]; setLoc({ lat: c.lat, lon: c.lon, label: c.name, mode: "city" }); }
+    sheetRoot.innerHTML = "";
   };
-  $("[data-region]", app).onchange = e => { state.filters.region = e.target.value; LS.set("lb_filters", state.filters); renderList(); };
-
-  startTicker(() => {
-    const now = Date.now();
-    app.querySelectorAll("[data-cd]").forEach(el => {
-      const l = findLaunch(el.dataset.cd);
-      if (l) el.textContent = countdownShort(l, now);
-    });
-  });
 }
 
-function startTicker(fn) {
-  clearInterval(tickTimer);
-  tickTimer = setInterval(fn, 1000);
-}
-
-const findLaunch = id => state.feed?.launches.find(l => l.id === id) || null;
-
-// ---------------------------------------------------------------- detail screen
-function renderDetail(id) {
-  const l = findLaunch(id);
-  if (!l) {
-    app.innerHTML = `<div class="screen"><div class="topbar"><a class="icon-btn" href="#/">←</a></div>
-      <div class="empty"><div class="big">${state.loading ? "⏳" : "🛰️"}</div>${state.loading ? "Loading launch…" : "This launch isn't in the schedule anymore."}<br><br><a class="btn" href="#/">See all launches</a></div></div>`;
-    return;
-  }
-  const firm = hasTime(l);
-  const mi = distanceTo(l);
-  const d = new Date(l.net);
-  const siteTz = l.region.tz;
-  const userTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const showSiteTime = firm && siteTz && siteTz !== userTz;
-  const light = l.pad.lat != null && hasDay(l) ? lighting(d, l.pad.lat, l.pad.lon) : null;
-
-  // Your view
-  let yourView = "";
-  if (state.loc && l.pad.lat != null) {
-    const km = distanceKm(state.loc.lat, state.loc.lon, l.pad.lat, l.pad.lon);
-    const brg = bearing(state.loc.lat, state.loc.lon, l.pad.lat, l.pad.lon);
-    const vis = visibility(kmToMi(km), firm || TIME_APPROX.has(l.netPrecision) ? light : null);
-    const sound = Math.round((km * 1000) / 343);
-    yourView = `
-      <div class="panel">
-        <h3>From ${esc(state.loc.label === "My location" ? "where you are" : state.loc.label)}</h3>
-        <div class="stats">
-          <div class="stat"><div class="k">Distance</div><div class="v">${esc(fmtMi(kmToMi(km)))}</div></div>
-          <div class="stat"><div class="k">Look toward</div><div class="v">${compassWord(brg)} <small>${Math.round(brg)}°</small></div></div>
-          <div class="stat"><div class="k">Visibility</div><div class="v">${esc(vis.label)}</div><div class="rating">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= vis.score ? "on" : ""}"></i>`).join("")}</div></div>
-          <div class="stat"><div class="k">Sound arrives</div><div class="v">${sound < 3600 ? `${Math.floor(sound / 60)}m ${String(sound % 60).padStart(2, "0")}s` : "—"} <small>${sound < 3600 ? "after liftoff" : "too far"}</small></div></div>
-        </div>
-        <p class="para" style="margin-top:10px">${esc(vis.detail)}${light && firm ? ` ${esc(light.label)}.` : ""}</p>
-      </div>`;
-  } else {
-    yourView = `<div class="panel"><h3>From your location</h3><p class="para">Set your location to see distance, which way to look, and when the sound reaches you.</p>
-      <button class="btn small" data-loc style="margin-top:10px">📍 Set location</button></div>`;
-  }
-
-  // Where to watch
-  const spots = state.spots.filter(s => s.region === l.region.key && l.pad.lat != null)
-    .map(s => ({ ...s, padMi: kmToMi(distanceKm(s.lat, s.lon, l.pad.lat, l.pad.lon)), look: bearing(s.lat, s.lon, l.pad.lat, l.pad.lon), youMi: state.loc ? kmToMi(distanceKm(state.loc.lat, state.loc.lon, s.lat, s.lon)) : null }))
-    .sort((a, b) => a.padMi - b.padMi);
-  const dirUrl = s => isIOS
-    ? `https://maps.apple.com/?daddr=${s.lat},${s.lon}&q=${encodeURIComponent(s.name)}`
-    : `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}`;
-  const traj = l.trajectory;
-  const spotsHtml = `
-    <div class="panel">
-      <h3>Where to watch</h3>
-      ${l.pad.lat != null ? `<div id="map"></div>` : ""}
-      ${traj?.azimuthDeg != null ? `<p class="para" style="margin-bottom:8px">🧭 Expected flight path: <b>${compassWord(traj.azimuthDeg)}</b> (${traj.azimuthDeg}°). ${esc(traj.note)}.${traj.confidence !== "high" ? " This is an estimate." : ""}</p>` : traj?.note ? `<p class="para" style="margin-bottom:8px">${esc(traj.note)}</p>` : ""}
-      ${spots.length ? spots.map((s, i) => `
-        <div class="spot">
-          <div class="n">${i + 1}</div>
-          <div>
-            <div class="name">${esc(s.name)}</div>
-            <div class="info">${esc(s.area)} · ${esc(fmtMi(s.padMi))} from pad · look ${compassWord(s.look)}${s.youMi != null ? ` · ${esc(fmtMi(s.youMi))} from you` : ""}</div>
-            <div class="note">${esc(s.notes)}</div>
-            <div class="tagline"><span class="tag ${s.cost === "free" ? "free" : ""}">${esc(s.cost === "free" ? "Free" : s.cost === "ticketed" ? "Tickets" : "Fee")}</span>${(s.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
-          </div>
-          <a class="btn small" href="${dirUrl(s)}" target="_blank" rel="noopener">Go</a>
-        </div>`).join("")
-      : `<p class="para">We haven't added viewing spots for ${esc(shortRegion(l.region.name))} yet. Look for a public beach, park or high ground with a clear, low horizon toward the launch site, and follow local road closures.</p>`}
-    </div>`;
-
-  const vids = l.videos || [];
-  app.innerHTML = `
-  <div class="screen">
-    <div class="hero" style="${l.imageUrl ? `background-image:url('${esc(l.imageUrl)}')` : ""}">
-      <div style="display:flex;justify-content:space-between">
-        <a class="icon-btn" href="#/" aria-label="Back">←</a>
-        <button class="icon-btn" data-share aria-label="Share">⤴</button>
-      </div>
-      <div>
-        <h1>${esc(l.mission || l.name)}</h1>
-        <div class="sub">${esc([l.rocket, l.provider].filter(Boolean).join(" · "))}</div>
-        <div class="tags"><span class="status ${statusClass(l.status.abbrev)}">${esc(statusLabel(l))}</span>${l.webcastLive ? `<span class="status s-hold">● Live now</span>` : ""}</div>
-      </div>
-    </div>
-
-    <div class="clock-card">
-      ${hasDay(l) ? `<div class="clock-big mono ${firm ? "" : "soft"}" id="big-clock">${firm ? countdownBig(l) : esc(countdownShort(l))}</div>` : `<div class="clock-big soft">Date TBD</div>`}
-      <div class="clock-when">${esc(whenText(l, { long: true }))}</div>
-      ${showSiteTime ? `<div class="clock-note">${esc(fmtTime(d, siteTz))} at the launch site</div>` : ""}
-      ${l.windowStart && l.windowEnd && l.windowStart !== l.windowEnd && firm ? `<div class="clock-note">Launch window ${esc(fmtTime(new Date(l.windowStart)))} – ${esc(fmtTime(new Date(l.windowEnd)))}</div>` : ""}
-      <div class="clock-note">${esc(l.status.description || "")}</div>
-    </div>
-
-    <div class="actions">
-      <a class="btn primary" href="#/view/${encodeURIComponent(l.id)}">🔭 Open viewfinder</a>
-      <button class="btn" data-ics ${hasDay(l) ? "" : "disabled"}>📅 Add to calendar</button>
-      ${vids.length ? `<a class="btn" href="${esc(vids[0].url)}" target="_blank" rel="noopener">▶ Watch live</a>` : `<button class="btn" data-share>⤴ Share</button>`}
-    </div>
-
-    ${yourView}
-
-    <div class="panel" id="weather-panel">
-      <h3>Weather</h3>
-      ${l.weatherProbability != null ? `<div class="stats"><div class="stat"><div class="k">Launch weather</div><div class="v">${Math.round(l.weatherProbability)}% <small>chance it's go</small></div></div></div>` : ""}
-      ${l.weatherConcerns ? `<p class="para" style="margin-top:6px">Concerns: ${esc(l.weatherConcerns)}</p>` : ""}
-      <p class="para muted" id="wx-forecast" style="margin-top:6px">${hasTime(l) || TIME_APPROX.has(l.netPrecision) ? "Checking the forecast…" : "A forecast shows up once the launch date is set."}</p>
-    </div>
-
-    ${spotsHtml}
-
-    <div class="panel">
-      <h3>Mission</h3>
-      ${l.description ? `<p class="para">${esc(l.description)}</p>` : ""}
-      <dl class="kv-list" style="margin-top:10px">
-        ${l.orbit ? `<dt>Orbit</dt><dd>${esc(l.orbit)}</dd>` : ""}
-        ${l.pad.name ? `<dt>Pad</dt><dd>${esc(l.pad.name)}</dd>` : ""}
-        ${l.location.name ? `<dt>Site</dt><dd>${esc(l.location.name)}</dd>` : ""}
-        ${l.missionType ? `<dt>Type</dt><dd>${esc(l.missionType)}</dd>` : ""}
-        ${l.lastUpdated ? `<dt>Updated</dt><dd>${esc(new Date(l.lastUpdated).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</dd>` : ""}
-      </dl>
-    </div>
-    <div class="footer-note">Launch times change often. Check again on launch day.</div>
-  </div>`;
-
-  app.onclick = e => {
-    if (e.target.closest("[data-share]")) shareLaunch(l);
-    else if (e.target.closest("[data-ics]")) addToCalendar(l);
-    else if (e.target.closest("[data-loc]")) openLocationSheet();
-  };
-
-  if (hasDay(l)) {
-    startTicker(() => {
-      const el = document.getElementById("big-clock");
-      if (el) el.textContent = firm ? countdownBig(l) : countdownShort(l);
-    });
-  }
-  window.scrollTo(0, 0);
-  if (l.pad.lat != null) drawMap(l, spots);
-  loadForecast(l);
-}
-
-// ---------------------------------------------------------------- map (Leaflet, loaded on demand)
+// ---------------------------------------------------------------- map
 let leafletPromise = null;
 function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
   if (leafletPromise) return leafletPromise;
   leafletPromise = new Promise((resolve, reject) => {
-    const css = document.createElement("link");
-    css.rel = "stylesheet";
-    css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-    css.integrity = "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=";
-    css.crossOrigin = "";
-    document.head.appendChild(css);
-    const js = document.createElement("script");
-    js.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-    js.integrity = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=";
-    js.crossOrigin = "";
+    const css = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css", integrity: "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=", crossOrigin: "" });
+    const js = Object.assign(document.createElement("script"), { src: "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js", integrity: "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=", crossOrigin: "" });
     js.onload = () => resolve(window.L);
-    js.onerror = () => { leafletPromise = null; reject(new Error("map failed")); };
-    document.head.appendChild(js);
+    js.onerror = () => { leafletPromise = null; reject(new Error("map")); };
+    document.head.append(css, js);
   });
   return leafletPromise;
 }
 
-async function drawMap(l, spots) {
-  const el = document.getElementById("map");
-  if (!el) return;
+function destroyMap() {
+  if (map) { map.remove(); map = null; }
+}
+
+async function drawMap(l) {
+  if (!l) return;
   let L;
-  try { L = await loadLeaflet(); } catch { el.remove(); return; }
-  if (!document.body.contains(el)) return;
-  const map = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false });
-  // OpenStreetMap's free tiles are fine at small scale; switch to a paid tile provider
-  // (MapTiler, Stadia, Mapbox) before heavy traffic. Darkened in CSS (.leaflet-tile-pane).
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 18,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-  }).addTo(map);
-  const pin = (cls, txt) => L.divIcon({ className: "", html: `<div class="map-pin ${cls}">${txt}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] });
+  try { L = await loadLeaflet(); } catch { return; }
+  const el = document.getElementById(`map-${l.id}`);
+  if (!el || state.open !== l.id || el._leaflet_id) return;
+  destroyMap();
+  map = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false, dragging: !L.Browser.mobile, tap: false });
+  map._lbId = l.id;
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(map);
+  const pin = (cls, txt = "", size = 18) => L.divIcon({ className: "", html: `<div class="pin ${cls}">${txt}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
   const pts = [[l.pad.lat, l.pad.lon]];
-  L.marker([l.pad.lat, l.pad.lon], { icon: pin("pad", "🚀") }).addTo(map).bindPopup(esc(l.pad.name || "Launch pad"));
   if (l.trajectory?.azimuthDeg != null) {
-    const line = [0, 20, 40, 60].map(km => { const p = destination(l.pad.lat, l.pad.lon, l.trajectory.azimuthDeg, km); return [p.lat, p.lon]; });
-    L.polyline(line, { color: "#ffeb3b", weight: 3, dashArray: "6 6", opacity: 0.9 }).addTo(map);
+    const line = [0, 15, 30, 45].map(km => { const p = destination(l.pad.lat, l.pad.lon, l.trajectory.azimuthDeg, km); return [p.lat, p.lon]; });
+    L.polyline(line, { color: "#ffbd3d", weight: 3, dashArray: "2 7", lineCap: "round", opacity: 0.95 }).addTo(map);
   }
-  spots.forEach((s, i) => {
-    L.marker([s.lat, s.lon], { icon: pin("spot", i + 1) }).addTo(map).bindPopup(esc(s.name));
-    pts.push([s.lat, s.lon]);
+  L.marker([l.pad.lat, l.pad.lon], { icon: pin("pad", "", 14) }).addTo(map);
+  const spots = bestSpot(l)?.all || [];
+  spots.slice(0, 6).forEach(s => {
+    L.marker([s.lat, s.lon], { icon: pin("spot") }).addTo(map).bindPopup(esc(s.name));
+    if (s.fromPad < 25) pts.push([s.lat, s.lon]);
   });
   if (state.loc && distanceKm(state.loc.lat, state.loc.lon, l.pad.lat, l.pad.lon) < 45) {
-    L.marker([state.loc.lat, state.loc.lon], { icon: pin("me", "") }).addTo(map).bindPopup("You");
+    L.marker([state.loc.lat, state.loc.lon], { icon: pin("me", "", 14) }).addTo(map);
     pts.push([state.loc.lat, state.loc.lon]);
   }
-  if (pts.length > 1) map.fitBounds(pts, { padding: [24, 24], maxZoom: 12 });
+  if (pts.length > 1) map.fitBounds(pts, { padding: [18, 18], maxZoom: 12 });
   else map.setView(pts[0], 10);
 }
 
-// ---------------------------------------------------------------- weather (US National Weather Service)
+// ---------------------------------------------------------------- weather (NWS, US only)
 async function loadForecast(l) {
-  const out = document.getElementById("wx-forecast");
-  if (!out) return;
+  if (!l || !hasTime(l) || l.location.country !== "US") return;
   const t = netMs(l);
-  const precise = hasTime(l) || TIME_APPROX.has(l.netPrecision);
-  if (!precise) return;
-  if (l.location.country !== "US" || l.pad.lat == null) { out.textContent = "Detailed forecasts are only available for US launch sites."; return; }
-  if (t - Date.now() > 6.5 * 86400000) { out.textContent = "The forecast will be available about 6 days before launch."; return; }
-  if (t < Date.now() - 3600000) { out.textContent = ""; return; }
+  if (t - Date.now() > 6.5 * 86400000 || t < Date.now() - 3600000) return;
   try {
     const key = `wx:${l.pad.lat.toFixed(2)},${l.pad.lon.toFixed(2)}`;
     let periods = null;
@@ -599,122 +463,98 @@ async function loadForecast(l) {
     if (!periods) {
       const pt = await (await fetch(`https://api.weather.gov/points/${l.pad.lat.toFixed(4)},${l.pad.lon.toFixed(4)}`)).json();
       const fc = await (await fetch(pt.properties.forecastHourly)).json();
-      periods = fc.properties.periods.map(p => ({ s: p.startTime, e: p.endTime, txt: p.shortForecast, temp: p.temperature, unit: p.temperatureUnit, wind: p.windSpeed, dir: p.windDirection, pop: p.probabilityOfPrecipitation?.value }));
+      periods = fc.properties.periods.map(p => ({ s: p.startTime, e: p.endTime, txt: p.shortForecast, temp: p.temperature, unit: p.temperatureUnit }));
       sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), periods }));
     }
     const p = periods.find(x => new Date(x.s).getTime() <= t && t < new Date(x.e).getTime());
-    if (!document.body.contains(out)) return;
-    out.classList.remove("muted");
-    out.innerHTML = p
-      ? `At launch time: <b>${esc(p.txt)}</b>, ${esc(p.temp)}°${esc(p.unit)}, wind ${esc(p.dir)} ${esc(p.wind)}${p.pop != null ? `, ${esc(p.pop)}% chance of rain` : ""}. <span class="dim">(National Weather Service)</span>`
-      : "No forecast for launch time yet.";
-  } catch {
-    out.textContent = "Couldn't load the forecast right now.";
-  }
+    const el = document.getElementById(`wx-${l.id}`);
+    if (!p || !el) return;
+    const odds = l.weatherProbability != null ? ` · ${Math.round(l.weatherProbability)}% launch weather go` : "";
+    el.textContent = `${p.txt}, ${p.temp}°${p.unit} at launch${odds}`;
+  } catch { /* forecast is optional */ }
 }
 
-// ---------------------------------------------------------------- calendar & share
-function launchUrl(l) {
-  return `${location.origin}${location.pathname}#/launch/${encodeURIComponent(l.id)}`;
-}
+// ---------------------------------------------------------------- remind & share
+const launchUrl = l => `${location.origin}${location.pathname}#/l/${encodeURIComponent(l.id)}`;
 
 function addToCalendar(l) {
-  const pad = n => String(n).padStart(2, "0");
-  const utc = d => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}00Z`;
-  const icsEsc = s => String(s || "").replace(/\\/g, "\\\\").replace(/[,;]/g, m => "\\" + m).replace(/\n/g, "\\n");
   const d = new Date(l.net);
+  const utc = x => `${x.getUTCFullYear()}${p2(x.getUTCMonth() + 1)}${p2(x.getUTCDate())}T${p2(x.getUTCHours())}${p2(x.getUTCMinutes())}00Z`;
+  const ymd = x => `${x.getUTCFullYear()}${p2(x.getUTCMonth() + 1)}${p2(x.getUTCDate())}`;
+  const e = s => String(s || "").replace(/\\/g, "\\\\").replace(/[,;]/g, m => "\\" + m).replace(/\n/g, "\\n");
   const timed = hasTime(l) || TIME_APPROX.has(l.netPrecision);
-  const start = timed ? `DTSTART:${utc(d)}` : `DTSTART;VALUE=DATE:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
-  const endD = timed ? new Date(d.getTime() + 3600000) : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
-  const end = timed ? `DTEND:${utc(endD)}` : `DTEND;VALUE=DATE:${endD.getUTCFullYear()}${pad(endD.getUTCMonth() + 1)}${pad(endD.getUTCDate())}`;
+  const end = timed ? new Date(d.getTime() + 3600000) : new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1));
+  const spot = bestSpot(l)?.best;
   const ics = [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//LaunchBuddy//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
-    "BEGIN:VEVENT",
-    `UID:${l.id}@launchbuddy`, `DTSTAMP:${utc(new Date())}`, start, end,
-    `SUMMARY:${icsEsc("🚀 " + (l.mission || l.name) + " launch")}`,
-    `LOCATION:${icsEsc([l.pad.name, l.location.name].filter(Boolean).join(", "))}`,
-    `DESCRIPTION:${icsEsc(`${l.rocket || ""} · ${l.provider || ""}\nLaunch times change often. Check the latest: ${launchUrl(l)}`)}`,
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//LaunchBuddy//EN", "METHOD:PUBLISH", "BEGIN:VEVENT",
+    `UID:${l.id}@launchbuddy`, `DTSTAMP:${utc(new Date())}`,
+    timed ? `DTSTART:${utc(d)}` : `DTSTART;VALUE=DATE:${ymd(d)}`,
+    timed ? `DTEND:${utc(end)}` : `DTEND;VALUE=DATE:${ymd(end)}`,
+    `SUMMARY:${e(`🚀 ${title(l)} launch`)}`,
+    `LOCATION:${e(spot ? `${spot.name}, ${spot.area}` : [l.pad.name, l.location.name].filter(Boolean).join(", "))}`,
+    `DESCRIPTION:${e(`${l.rocket || ""} from ${padShort(l.pad.name)}.\nTimes change often. Latest: ${launchUrl(l)}`)}`,
     `URL:${launchUrl(l)}`,
-    ...(timed ? ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Launch in 1 hour", "TRIGGER:-PT1H", "END:VALARM"] : []),
+    ...(timed ? ["BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Launch in 1 hour", "TRIGGER:-PT1H", "END:VALARM",
+      "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Launch in 15 minutes", "TRIGGER:-PT15M", "END:VALARM"] : []),
     "END:VEVENT", "END:VCALENDAR",
   ].join("\r\n");
-  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
-  const file = new File([blob], "launch.ics", { type: "text/calendar" });
-  if (isIOS) {
-    location.href = "data:text/calendar;charset=utf-8," + encodeURIComponent(ics);
-  } else if (navigator.canShare?.({ files: [file] }) && /Android/.test(navigator.userAgent)) {
-    navigator.share({ files: [file], title: l.mission || l.name }).catch(() => {});
-  } else {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${(l.mission || "launch").replace(/[^\w-]+/g, "-")}.ics`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  }
+  if (isIOS) { location.href = "data:text/calendar;charset=utf-8," + encodeURIComponent(ics); return; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar;charset=utf-8" }));
+  a.download = `${title(l).replace(/[^\w-]+/g, "-")}.ics`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast("Reminder added to your calendar file");
 }
 
 async function shareLaunch(l) {
-  const data = { title: `${l.mission || l.name} launch`, text: `🚀 ${l.mission || l.name}: ${whenText(l)}`, url: launchUrl(l) };
+  const data = { title: `${title(l)} launch`, text: `🚀 ${title(l)}: ${whenLine(l)}`, url: launchUrl(l) };
   try {
     if (navigator.share) await navigator.share(data);
     else { await navigator.clipboard.writeText(data.url); toast("Link copied"); }
-  } catch { /* user cancelled */ }
+  } catch { /* cancelled */ }
 }
 
-// ---------------------------------------------------------------- viewer
-function renderViewer(id) {
-  const l = findLaunch(id);
-  if (!l) { location.hash = "#/"; return; }
-  if (l.pad.lat == null) { toast("No pad location for this launch"); location.hash = `#/launch/${encodeURIComponent(id)}`; return; }
-  clearInterval(tickTimer);
-  teardown = mountViewer(app, l, {
-    loc: state.loc,
-    onBack: () => { history.length > 1 ? history.back() : (location.hash = `#/launch/${encodeURIComponent(id)}`); },
-    isFirm: hasTime(l),
-  });
-}
-
-// ---------------------------------------------------------------- router
+// ---------------------------------------------------------------- routing
 function route() {
-  const h = location.hash.replace(/^#\/?/, "");
-  const [name, id] = h.split("/");
+  const [name, id] = location.hash.replace(/^#\/?/, "").split("/");
   return { name: name || "list", id: id ? decodeURIComponent(id) : null };
-}
-
-function rerender() {
-  const r = route();
-  if (r.name === "view") return; // the viewer manages itself; don't rebuild it mid-use
-  if (r.name === "launch") return renderDetail(r.id);
-  renderList();
 }
 
 function onRoute() {
   teardown?.(); teardown = null;
-  closeSheet();
-  app.onclick = null;
+  sheetRoot.innerHTML = "";
   const r = route();
-  document.body.classList.toggle("in-viewer", r.name === "view");
-  if (r.name === "view") renderViewer(r.id);
-  else if (r.name === "launch") renderDetail(r.id);
-  else renderList();
+  if (r.name === "view") {
+    const l = findLaunch(r.id);
+    if (!l) { location.replace("#/"); return; }
+    destroyMap();
+    clearInterval(tickTimer);
+    app.onclick = null;
+    teardown = mountViewer(app, l, {
+      loc: state.loc,
+      isFirm: hasTime(l),
+      title: title(l),
+      sub: `${padShort(l.pad.name)}${distMi(l) != null ? ` · ${fmtMi(distMi(l))} mi away` : ""}`,
+      onBack: () => { location.hash = `#/l/${encodeURIComponent(l.id)}`; },
+    });
+    return;
+  }
+  if ((r.name === "l" || r.name === "launch") && r.id) { state.open = r.id; state.userClosed = false; state.picked = true; }
+  renderShell();
 }
 
 // ---------------------------------------------------------------- boot
-const LOGO = `<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#0f1626" stroke="#00e676" stroke-width="1.5"/><path d="M16 5c3.5 3 5 7 5 11l-2 4h-6l-2-4c0-4 1.5-8 5-11z" fill="#eef2fb"/><circle cx="16" cy="13" r="2" fill="#0f1626"/><path d="M13 20l-3 4 3.5-1zM19 20l3 4-3.5-1z" fill="#00e676"/><path d="M14.5 21h3l-1.5 5z" fill="#ffb300"/></svg>`;
+const LOGO = `<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#0d1220" stroke="#2ee59d" stroke-width="1.4" stroke-dasharray="3 2.2"/><path d="M16 5.5c3.2 2.8 4.6 6.6 4.6 10.3l-1.9 3.7h-5.4l-1.9-3.7c0-3.7 1.4-7.5 4.6-10.3z" fill="#f2f5fc"/><circle cx="16" cy="12.6" r="1.8" fill="#0d1220"/><path d="M13.3 19.5l-2.6 3.6 3.1-.9zM18.7 19.5l2.6 3.6-3.1-.9z" fill="#2ee59d"/><path d="M14.7 20.3h2.6L16 25.3z" fill="#ffbd3d"/></svg>`;
 
 window.addEventListener("hashchange", onRoute);
 onRoute();
-loadSpots().then(() => { if (route().name !== "view") rerender(); });
+loadSpots().then(() => { if (route().name !== "view" && state.open) renderList({ keepMap: true }); });
 sync();
 refreshGpsIfAllowed();
-
-// Keep data fresh with no taps: every 5 min while open, and whenever the app comes back to the front.
-setInterval(() => { if (!document.hidden) sync({ quiet: true }); }, 5 * 60 * 1000);
+setInterval(() => { if (!document.hidden) sync(); }, 5 * 60 * 1000);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && Date.now() - state.lastSync > 60 * 1000) { sync({ quiet: true }); refreshGpsIfAllowed(); }
+  if (!document.hidden && Date.now() - state.lastSync > 60000) { sync(); refreshGpsIfAllowed(); }
 });
-window.addEventListener("online", () => sync({ quiet: true }));
-
-if ("serviceWorker" in navigator && location.protocol === "https:") {
-  navigator.serviceWorker.register("sw.js").catch(() => {});
-}
+window.addEventListener("online", () => sync());
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

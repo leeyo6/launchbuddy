@@ -1,20 +1,10 @@
-// Viewfinder: points you at the pad (then at the rocket after liftoff),
-// with countdown, sound-arrival clock, and a video recorder.
-import { distanceKm, kmToMi, bearing, wrap180, skyPosition, ASCENT, compassWord } from "./geo.js";
+// Viewfinder: a floating marker sits on the pad (then rides the rocket's expected path)
+// over the live camera. Countdown and record button at the bottom; that's it.
+import { distanceKm, bearing, wrap180, skyPosition, ASCENT, compassWord } from "./geo.js";
 
-const CHEV_L = `<svg viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>`;
-const CHEV_R = `<svg viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>`;
+const PATH_T = [20, 40, 60, 90, 120, 150];  // predicted path dots (seconds after liftoff)
+const DEG_ACROSS = 62;                         // rough horizontal field of view of a phone camera
 
-function fmtSigned(sec) {
-  const s = Math.round(sec), a = Math.abs(s);
-  const d = Math.floor(a / 86400), h = Math.floor((a % 86400) / 3600), m = Math.floor((a % 3600) / 60), x = a % 60;
-  const sign = s > 0 ? "T−" : "T+";
-  if (d > 0) return `${sign}${d}d ${h}h`;
-  if (h > 0) return `${sign}${h}h ${String(m).padStart(2, "0")}m`;
-  return `${sign}${m}:${String(x).padStart(2, "0")}`;
-}
-
-// Where along the ascent the rocket is t seconds after liftoff (linear between waypoints).
 function ascentAt(t) {
   if (t <= 0) return ASCENT[0];
   for (let i = 1; i < ASCENT.length; i++) {
@@ -27,346 +17,286 @@ function ascentAt(t) {
   return ASCENT[ASCENT.length - 1];
 }
 
-export function mountViewer(root, launch, { loc, onBack, isFirm }) {
+const p2 = n => String(n).padStart(2, "0");
+function clock(sec) {
+  const a = Math.abs(Math.round(sec));
+  const d = Math.floor(a / 86400), h = Math.floor((a % 86400) / 3600), m = Math.floor((a % 3600) / 60), s = a % 60;
+  const sign = sec > 0 ? "T−" : "T+";
+  if (d) return `${sign}${d}d ${h}h`;
+  return `${sign}${h ? h + ":" + p2(m) : m}:${p2(s)}`;
+}
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
   const pad = launch.pad;
   const az = launch.trajectory?.azimuthDeg ?? null;
   const liftoff = new Date(launch.net).getTime();
 
+  root.onclick = null;
   root.innerHTML = `
-  <div class="viewer">
+  <div class="vf">
     <video playsinline muted autoplay></video>
-    <div class="v-hud">
-      <div class="v-card">
-        <div class="v-head">
-          <button class="icon-btn" data-back aria-label="Back">←</button>
-          <span class="t">${escapeHtml(launch.mission || launch.name)}</span>
-          <span class="badge" data-compass>STANDBY</span>
-        </div>
-        <div class="v-grid">
-          <div class="kv"><span>Pad:</span><span class="val mono" data-padbrg>--</span></div>
-          <div class="kv"><span>Heading:</span><span class="val mono" data-heading>--</span></div>
-          <div class="kv"><span>Range:</span><span class="val mono" data-range>--</span></div>
-          <div class="kv"><span>T+90 high:</span><span class="val mono" data-t90>--</span></div>
-        </div>
-        <div class="v-track"><div class="center"></div><div class="v-dot d0"></div><div class="v-dot d30"></div><div class="v-dot d90"></div></div>
-        <div class="v-legend"><span>● Liftoff</span><span>● T+30s</span><span>● T+90s</span></div>
-      </div>
+    <div class="vf-shade"></div>
+    ${PATH_T.map(() => `<div class="vf-path"></div>`).join("")}
+    <div class="vf-target"><div class="arrow"></div><div class="dot"></div><div class="lbl">Pad</div></div>
+    <div class="vf-ring"></div>
+    <div class="vf-hint"><b>Starting…</b><span></span></div>
 
-      <div class="v-reticle">
-        <div class="v-stage">
-          <div class="chev l">${CHEV_L}${CHEV_L}</div>
-          <div class="v-cross"><i></i></div>
-          <div class="chev r">${CHEV_R}${CHEV_R}</div>
-        </div>
-        <div class="v-status"></div>
-        <div class="v-elev"></div>
-      </div>
+    <div class="vf-top">
+      <button class="vf-x" data-back aria-label="Close">✕</button>
+      <div class="vf-title"><b>${esc(title)}${launch.isTest ? ` <span class="pill test">Test</span>` : ""}</b><span>${esc(sub)}</span></div>
+    </div>
+    <div class="vf-rectime mono" data-rectime>● 0:00</div>
 
-      <div>
-        <div class="v-prompt"><span>Liftoff in under a minute. Turn on the camera?</span><button class="btn small primary" data-prompt-on>Yes</button><button class="btn small" data-prompt-x>✕</button></div>
-        <div class="v-card">
-          <div class="v-bottom">
-            <div><div class="v-label">Liftoff</div><div class="v-big mono ${isFirm ? "" : "soft"}" data-clock>--</div><div class="v-sub" data-clock-sub></div></div>
-            <div><div class="v-label">Sound arrives</div><div class="v-big mono" data-sound>--</div><div class="v-sub" data-sound-sub></div></div>
-          </div>
-        </div>
+    <div class="vf-bottom">
+      <div class="vf-cd mono ${isFirm ? "" : "soft"}" data-cd>--:--</div>
+      <div class="vf-sound" data-sound></div>
+      <div class="vf-ctrls">
+        <button class="vf-btn" data-cam aria-label="Camera">📷</button>
+        <button class="vf-rec" data-rec aria-label="Record"><i></i></button>
+        <button class="vf-btn" data-mute aria-label="Sound" style="visibility:hidden">🔊</button>
       </div>
     </div>
-    <div class="v-fabs">
-      <button class="fab cam" data-cam aria-label="Camera">📷</button>
-      <button class="fab rec" data-rec aria-label="Record video"><i></i></button>
-    </div>
-    <div class="rec-time mono" data-rectime>● 0:00</div>
-    <div class="v-start">
-      <div style="font-size:44px">🔭</div>
-      <h2>Point your phone at the launch</h2>
-      <p>Hold your phone upright and turn until the circle turns green. After liftoff it follows the rocket's path. It needs your compass and location; turn the camera on to record.</p>
-      <button class="btn primary" data-start style="padding:14px 28px">Start viewfinder</button>
-      <button class="btn ghost" data-back>Back</button>
+
+    <div class="vf-start">
+      <div style="font-size:46px">🔭</div>
+      <h2>Find the launch</h2>
+      <p>Hold your phone up like you're taking a photo and follow the marker. After liftoff it follows the rocket.</p>
+      <button class="btn primary" data-start>Start</button>
+      <button class="link" data-back>Not now</button>
     </div>
   </div>`;
 
-  const el = sel => root.querySelector(sel);
-  const video = el("video");
+  const $ = s => root.querySelector(s);
+  const video = $("video"), ring = $(".vf-ring"), tgtEl = $(".vf-target"), hint = $(".vf-hint b"), hintSub = $(".vf-hint span");
+  const pathEls = [...root.querySelectorAll(".vf-path")];
   let user = loc ? { lat: loc.lat, lon: loc.lon } : null;
-  let heading = null, smoothed = null, pitch = null, tilted = false;
-  let camStream = null, recorder = null, recChunks = [], recStart = 0, audioStream = null;
-  let raf = 0, clockTimer = 0, geoWatch = null, wakeLock = null, prompted = false, alive = true;
+  let heading = null, smoothed = null, pitch = null, tilted = false, compass = "pending";
+  let cam = null, mic = null, recorder = null, chunks = [], recStart = 0;
+  let raf = 0, timer = 0, geoWatch = null, wake = null, alive = true;
 
   // ---------- sensors
+  const orientEvent = "ondeviceorientationabsolute" in window ? "deviceorientationabsolute" : "deviceorientation";
   function onOrientation(e) {
     let h = null;
     if (typeof e.webkitCompassHeading === "number" && !Number.isNaN(e.webkitCompassHeading)) h = e.webkitCompassHeading;
-    else if (e.absolute && typeof e.alpha === "number") h = (360 - e.alpha) % 360;
-    else if (typeof e.alpha === "number" && orientEvent === "deviceorientation") h = (360 - e.alpha) % 360;
+    else if (typeof e.alpha === "number" && (e.absolute || orientEvent === "deviceorientation")) h = (360 - e.alpha) % 360;
     const beta = typeof e.beta === "number" ? e.beta : 90;
     const gamma = typeof e.gamma === "number" ? e.gamma : 0;
-    pitch = beta - 90; // 0 = pointing at the horizon when held upright
-    tilted = Math.abs(gamma) > 45 || beta < 20;
+    pitch = beta - 90;                                  // 0 = camera pointing at the horizon
+    tilted = Math.abs(gamma) > 50 || beta < 15;
     if (h == null || Number.isNaN(h)) return;
+    compass = "live";
     h = ((h % 360) + 360) % 360;
     if (smoothed == null) smoothed = h;
     else if (!tilted) {
-      const diff = wrap180(h - smoothed);
-      if (Math.abs(diff) >= 0.6) smoothed = (((smoothed + diff * (Math.abs(diff) > 15 ? 0.45 : 0.22)) % 360) + 360) % 360;
+      const d = wrap180(h - smoothed);
+      if (Math.abs(d) >= 0.4) smoothed = (((smoothed + d * (Math.abs(d) > 15 ? 0.5 : 0.2)) % 360) + 360) % 360;
     }
     heading = smoothed;
   }
-  const orientEvent = "ondeviceorientationabsolute" in window ? "deviceorientationabsolute" : "deviceorientation";
-
-  function setBadge(txt, live) {
-    const b = el("[data-compass]");
-    b.textContent = txt;
-    b.className = "badge" + (live ? " live" : "");
-  }
 
   async function start() {
-    el(".v-start").style.display = "none";
+    $(".vf-start").remove();
     try {
-      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-        const res = await DeviceOrientationEvent.requestPermission();
-        if (res !== "granted") { setBadge("NO COMPASS", false); }
-        else { window.addEventListener(orientEvent, onOrientation, { passive: true }); setBadge("LIVE", true); }
-      } else if (typeof DeviceOrientationEvent !== "undefined") {
-        window.addEventListener(orientEvent, onOrientation, { passive: true });
-        setBadge("LIVE", true);
-      } else setBadge("NO COMPASS", false);
-    } catch { setBadge("NO COMPASS", false); }
-
+      if (typeof DeviceOrientationEvent?.requestPermission === "function") {
+        compass = (await DeviceOrientationEvent.requestPermission()) === "granted" ? "pending" : "none";
+      }
+    } catch { compass = "none"; }
+    if (typeof DeviceOrientationEvent === "undefined") compass = "none";
+    if (compass !== "none") window.addEventListener(orientEvent, onOrientation, { passive: true });
+    setTimeout(() => { if (compass === "pending") compass = "none"; }, 3000); // desktops never send readings
     if (navigator.geolocation) {
-      geoWatch = navigator.geolocation.watchPosition(
-        p => { user = { lat: p.coords.latitude, lon: p.coords.longitude }; },
-        () => { if (!user) el(".v-status").textContent = "SET YOUR LOCATION"; },
-        { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 }
-      );
+      geoWatch = navigator.geolocation.watchPosition(p => { user = { lat: p.coords.latitude, lon: p.coords.longitude }; }, () => {}, { enableHighAccuracy: true, maximumAge: 15000 });
     }
-    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* not supported */ }
+    try { wake = await navigator.wakeLock?.request("screen"); } catch { /* unsupported */ }
+    camOn();
     raf = requestAnimationFrame(frame);
   }
 
   // ---------- camera & recording
   async function camOn() {
-    if (camStream) return true;
+    if (cam) return true;
     try {
-      camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
-        audio: false,
-      });
-      video.srcObject = camStream;
-      el("[data-cam]").classList.add("on");
+      cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+      video.srcObject = cam;
+      $("[data-cam]").classList.add("on");
       return true;
     } catch {
-      toastIn(root, "Camera blocked. Allow it in your browser settings.");
-      return false;
+      return false; // works fine without the camera: the marker shows over a dark sky
     }
   }
   function camOff() {
     if (recorder) stopRec();
-    camStream?.getTracks().forEach(t => t.stop());
-    camStream = null;
+    cam?.getTracks().forEach(t => t.stop());
+    cam = null;
     video.srcObject = null;
-    el("[data-cam]").classList.remove("on");
+    $("[data-cam]").classList.remove("on");
   }
-
-  function pickMime() {
-    const types = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"];
-    return types.find(t => window.MediaRecorder?.isTypeSupported?.(t)) || "";
-  }
-
+  const mime = () => ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"].find(t => window.MediaRecorder?.isTypeSupported?.(t)) || "";
   async function startRec() {
-    if (!window.MediaRecorder) { toastIn(root, "Recording isn't supported in this browser."); return; }
-    if (!(await camOn())) return;
-    try { audioStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
-    catch { audioStream = null; } // record without sound
-    const mixed = new MediaStream([...camStream.getVideoTracks(), ...(audioStream ? audioStream.getAudioTracks() : [])]);
-    const mimeType = pickMime();
-    recorder = new MediaRecorder(mixed, mimeType ? { mimeType, videoBitsPerSecond: 8_000_000 } : undefined);
-    recChunks = [];
-    recorder.ondataavailable = e => { if (e.data?.size) recChunks.push(e.data); };
-    recorder.onstop = () => finishRec(recorder.mimeType || mimeType || "video/mp4");
+    if (!window.MediaRecorder) return flash("Recording isn't supported here");
+    if (!(await camOn())) return flash("Allow the camera to record");
+    try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); } catch { mic = null; }
+    const stream = new MediaStream([...cam.getVideoTracks(), ...(mic ? mic.getAudioTracks() : [])]);
+    const type = mime();
+    recorder = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 8_000_000 } : undefined);
+    chunks = [];
+    recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+    recorder.onstop = () => finishRec(recorder?.mimeType || type || "video/mp4");
     recorder.start(1000);
     recStart = Date.now();
-    el("[data-rec]").classList.add("on");
-    el("[data-rectime]").style.display = "block";
+    $("[data-rec]").classList.add("on");
+    $("[data-rectime]").style.display = "block";
   }
   function stopRec() {
     if (recorder && recorder.state !== "inactive") recorder.stop();
-    el("[data-rec]").classList.remove("on");
-    el("[data-rectime]").style.display = "none";
+    $("[data-rec]")?.classList.remove("on");
+    const rt = $("[data-rectime]");
+    if (rt) rt.style.display = "none";
   }
   function finishRec(type) {
-    audioStream?.getTracks().forEach(t => t.stop());
-    audioStream = null;
+    mic?.getTracks().forEach(t => t.stop());
+    mic = null;
     recorder = null;
-    if (!recChunks.length) return;
+    if (!chunks.length) return;
     const ext = type.includes("mp4") ? "mp4" : "webm";
-    const name = `${(launch.mission || "launch").replace(/[^\w-]+/g, "-")}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.${ext}`;
-    const file = new File(recChunks, name, { type: type.split(";")[0] });
-    recChunks = [];
-    showSaveSheet(file);
-  }
-  function showSaveSheet(file) {
-    const wrap = document.createElement("div");
-    wrap.className = "sheet-backdrop";
+    const file = new File(chunks, `${(title || "launch").replace(/[^\w-]+/g, "-")}.${ext}`, { type: type.split(";")[0] });
+    chunks = [];
     const url = URL.createObjectURL(file);
     const canShare = navigator.canShare?.({ files: [file] });
-    wrap.innerHTML = `<div class="sheet"><h3>Your launch video</h3>
-      <video src="${url}" controls playsinline style="width:100%;border-radius:10px;max-height:40vh;background:#000"></video>
-      <div class="actions">
-        ${canShare ? `<button class="btn primary" data-share-vid>Save or share</button>` : `<a class="btn primary" href="${url}" download="${file.name}">Download video</a>`}
-        <button class="btn" data-close style="grid-column:1/-1">Close</button>
-      </div></div>`;
-    // If the viewer was closed mid-recording, still offer the video on whatever screen is showing.
-    (alive && root.querySelector(".viewer")) ? root.querySelector(".viewer").appendChild(wrap) : document.body.appendChild(wrap);
+    const wrap = document.createElement("div");
+    wrap.className = alive ? "vf-sheet" : "sheet-bg";
+    wrap.innerHTML = `<div class="sheet"><h3>Your launch video</h3><video src="${url}" controls playsinline></video>
+      <div class="btns">${canShare ? `<button class="btn primary" data-save>Save or share</button>` : `<a class="btn primary" href="${url}" download="${file.name}">Download</a>`}<button class="btn" data-close>Done</button></div></div>`;
+    (alive ? root.querySelector(".vf") : document.body).appendChild(wrap);
     wrap.addEventListener("click", async e => {
-      if (e.target.closest("[data-share-vid]")) {
-        try { await navigator.share({ files: [file], title: launch.mission || launch.name }); } catch { /* cancelled */ }
-      } else if (e.target.closest("[data-close]") || e.target === wrap) {
-        URL.revokeObjectURL(url);
-        wrap.remove();
-      }
+      if (e.target.closest("[data-save]")) { try { await navigator.share({ files: [file], title }); } catch { /* cancelled */ } }
+      else if (e.target.closest("[data-close]") || e.target === wrap) { URL.revokeObjectURL(url); wrap.remove(); }
     });
+  }
+
+  function flash(msg) {
+    hintSub.textContent = msg;
   }
 
   // ---------- drawing
   function target(now) {
     if (!user) return null;
     const t = (now - liftoff) / 1000;
-    if (t <= 0 || az == null) {
-      return { az: bearing(user.lat, user.lon, pad.lat, pad.lon), elev: 0, label: "PAD" };
-    }
+    if (t <= 0 || az == null) return { az: bearing(user.lat, user.lon, pad.lat, pad.lon), elev: 0, label: t > 0 ? "Launch site" : "Pad" };
     const sp = skyPosition(user.lat, user.lon, pad.lat, pad.lon, az, ascentAt(Math.min(t, 150)));
-    return { az: sp.az, elev: sp.elev, label: t > 150 ? "LAST PATH" : "ROCKET" };
+    return { az: sp.az, elev: sp.elev, label: t > 150 ? "Last seen" : "Rocket" };
+  }
+
+  // Screen position for a sky direction, relative to where the phone points.
+  function project(azDeg, elevDeg, W, H) {
+    const ppd = W / DEG_ACROSS;
+    const cx = W / 2, cy = H * 0.44;
+    const dx = wrap180(azDeg - (heading ?? azDeg));
+    const dy = elevDeg - (pitch ?? elevDeg);
+    return { x: cx + dx * ppd, y: cy - dy * ppd, dx, dy };
   }
 
   function frame() {
     if (!alive) return;
     const now = Date.now();
-    if (user) {
-      const km = distanceKm(user.lat, user.lon, pad.lat, pad.lon);
-      const padBrg = bearing(user.lat, user.lon, pad.lat, pad.lon);
-      el("[data-padbrg]").textContent = `${compassWord(padBrg)} ${Math.round(padBrg)}°`;
-      el("[data-range]").textContent = `${kmToMi(km) < 10 ? kmToMi(km).toFixed(1) : Math.round(kmToMi(km))} mi`;
-      if (az != null) {
-        const arc = [0, 30, 90].map(t => skyPosition(user.lat, user.lon, pad.lat, pad.lon, az, ASCENT.find(w => w.t === t)));
-        el("[data-t90]").textContent = `${Math.max(0, Math.round(arc[2].elev))}° up`;
-        const ref = heading ?? padBrg;
-        ["d0", "d30", "d90"].forEach((c, i) => {
-          const dot = el(`.v-dot.${c}`);
-          const rel = Math.max(-30, Math.min(30, wrap180(arc[i].az - ref)));
-          dot.style.left = `${50 + (rel / 30) * 45}%`;
-          dot.style.display = "block";
-        });
-      }
-    }
-
+    const W = innerWidth, H = innerHeight;
     const tgt = target(now);
-    const status = el(".v-status"), elevEl = el(".v-elev"), cross = el(".v-cross");
-    const L = el(".chev.l"), R = el(".chev.r");
-    if (heading != null) el("[data-heading]").textContent = `${compassWord(heading)} ${Math.round(heading)}°`;
-    if (tgt && heading != null) {
-      const diff = wrap180(tgt.az - heading);
-      const onTarget = Math.abs(diff) < 5;
-      cross.classList.toggle("locked", onTarget);
-      L.style.display = !onTarget && diff < 0 ? "flex" : "none";
-      R.style.display = !onTarget && diff > 0 ? "flex" : "none";
-      status.style.display = "block";
-      status.style.color = onTarget ? "#00e676" : "#fff";
-      status.textContent = tilted ? "HOLD PHONE UPRIGHT" : onTarget ? `ON ${tgt.label}` : `${Math.abs(Math.round(diff))}° ${diff > 0 ? "RIGHT" : "LEFT"}`;
-      if (pitch != null && !tilted) {
-        const up = tgt.elev - pitch;
-        elevEl.style.display = "block";
-        elevEl.textContent = Math.abs(up) < 4 ? "Height ✓" : up > 0 ? `▲ Tilt up ${Math.round(up)}°` : `▼ Tilt down ${Math.round(-up)}°`;
-      } else elevEl.style.display = "none";
-    } else if (tgt) {
-      status.style.display = "block";
-      const noCompass = el("[data-compass]").textContent === "NO COMPASS";
-      status.textContent = noCompass
-        ? `NO COMPASS: FACE ${compassWord(tgt.az)} (${Math.round(tgt.az)}°)`
-        : "CALIBRATING: MOVE PHONE IN A FIGURE 8";
+
+    if (!tgt) {
+      hint.textContent = "Finding your location…";
+      hint.className = "";
+    } else if (compass !== "live") {
+      tgtEl.style.display = "none";
+      pathEls.forEach(p => (p.style.display = "none"));
+      hint.className = "";
+      hint.textContent = compass === "none" ? `Face ${compassWord(tgt.az)} (${Math.round(tgt.az)}°)` : "Calibrating compass…";
+      hintSub.textContent = compass === "none" ? "No compass on this device" : "Wave your phone in a figure 8";
     } else {
-      status.style.display = "block";
-      status.textContent = "WAITING FOR LOCATION";
+      // Target marker, clamped to the screen edge with an arrow when it's off-screen.
+      const p = project(tgt.az, tgt.elev, W, H);
+      const m = 34;
+      const off = p.x < m || p.x > W - m || p.y < 120 || p.y > H - 220;
+      const x = Math.min(W - m, Math.max(m, p.x)), y = Math.min(H - 220, Math.max(120, p.y));
+      tgtEl.style.display = "block";
+      tgtEl.style.transform = `translate(${x}px, ${y}px)`;
+      tgtEl.classList.toggle("edge", off);
+      tgtEl.querySelector(".lbl").textContent = tgt.label;
+      tgtEl.querySelector(".arrow").style.transform = `rotate(${Math.atan2(p.y - y, p.x - x) * 180 / Math.PI}deg) translateX(14px)`;
+
+      // Predicted path dots.
+      pathEls.forEach((el, i) => {
+        if (az == null) return (el.style.display = "none");
+        const sp = skyPosition(user.lat, user.lon, pad.lat, pad.lon, az, ascentAt(PATH_T[i]));
+        const q = project(sp.az, sp.elev, W, H);
+        const show = q.x > 0 && q.x < W && q.y > 90 && q.y < H - 200 && (now - liftoff) / 1000 < PATH_T[i];
+        el.style.display = show ? "block" : "none";
+        if (show) el.style.transform = `translate(${q.x}px, ${q.y}px)`;
+      });
+
+      const lock = Math.abs(p.dx) < 4 && Math.abs(p.dy) < 5;
+      ring.classList.toggle("lock", lock);
+      hint.className = lock ? "lock" : "";
+      if (tilted) { hint.textContent = "Hold your phone upright"; hintSub.textContent = ""; }
+      else if (lock) { hint.textContent = `On the ${tgt.label.toLowerCase()}`; hintSub.textContent = liftoff > now ? "Hold here for liftoff" : "Keep following the marker"; }
+      else if (Math.abs(p.dx) >= 4) { hint.textContent = `Turn ${p.dx > 0 ? "right" : "left"} ${Math.round(Math.abs(p.dx))}°`; hintSub.textContent = ""; }
+      else { hint.textContent = `Tilt ${p.dy > 0 ? "up" : "down"} ${Math.round(Math.abs(p.dy))}°`; hintSub.textContent = ""; }
     }
     raf = requestAnimationFrame(frame);
   }
 
-  function tickClock() {
+  function tick() {
     const now = Date.now();
-    const secs = (liftoff - now) / 1000;
-    el("[data-clock]").textContent = fmtSigned(secs);
-    el("[data-clock-sub]").textContent = isFirm ? new Date(liftoff).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }) : "Time not confirmed";
+    const sec = (liftoff - now) / 1000;
+    $("[data-cd]").textContent = isFirm ? clock(sec) : "Time TBD";
     if (user) {
       const delay = Math.round((distanceKm(user.lat, user.lon, pad.lat, pad.lon) * 1000) / 343);
-      if (delay > 1800) {
-        el("[data-sound]").textContent = "—";
-        el("[data-sound-sub]").textContent = "Too far to hear";
-      } else {
-        const toSound = (liftoff + delay * 1000 - now) / 1000;
-        el("[data-sound]").textContent = secs > 0 ? `+${Math.floor(delay / 60)}:${String(delay % 60).padStart(2, "0")}` : fmtSigned(toSound);
-        el("[data-sound-sub]").textContent = secs > 0 ? "after liftoff" : new Date(liftoff + delay * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
-      }
-    }
-    if (secs > 0 && secs <= 60 && !camStream && !prompted) {
-      prompted = true;
-      el(".v-prompt").style.display = "flex";
+      const sEl = $("[data-sound]");
+      if (delay > 1800) sEl.textContent = "Too far away to hear it";
+      else if (sec > 0) sEl.textContent = `You'll hear it ${Math.floor(delay / 60)}:${p2(delay % 60)} after liftoff`;
+      else if (-sec < delay) sEl.textContent = `Sound arrives in ${Math.ceil(delay + sec)}s`;
+      else sEl.textContent = "Listen 🔊";
     }
     if (recorder) {
       const r = Math.floor((now - recStart) / 1000);
-      el("[data-rectime]").textContent = `● ${Math.floor(r / 60)}:${String(r % 60).padStart(2, "0")}`;
+      $("[data-rectime]").textContent = `● ${Math.floor(r / 60)}:${p2(r % 60)}`;
     }
   }
 
   // ---------- events
-  root.onclick = async e => {
+  root.onclick = e => {
     const b = e.target.closest("button");
     if (!b) return;
     if (b.hasAttribute("data-back")) { if (recorder) stopRec(); else onBack(); }
     else if (b.hasAttribute("data-start")) start();
-    else if (b.hasAttribute("data-cam")) camStream ? camOff() : camOn();
+    else if (b.hasAttribute("data-cam")) cam ? camOff() : camOn();
     else if (b.hasAttribute("data-rec")) recorder ? stopRec() : startRec();
-    else if (b.hasAttribute("data-prompt-on")) { el(".v-prompt").style.display = "none"; camOn(); }
-    else if (b.hasAttribute("data-prompt-x")) el(".v-prompt").style.display = "none";
   };
-  // The browser drops the screen wake lock when the app is hidden; take it back on return.
   const onVis = async () => {
-    if (document.hidden || !alive || !wakeLock) return;
-    try { wakeLock = await navigator.wakeLock.request("screen"); } catch { /* ignore */ }
+    if (document.hidden || !alive || !wake) return;
+    try { wake = await navigator.wakeLock.request("screen"); } catch { /* ignore */ }
   };
   document.addEventListener("visibilitychange", onVis);
-
-  tickClock();
-  clockTimer = setInterval(tickClock, 250);
+  tick();
+  timer = setInterval(tick, 250);
 
   return function cleanup() {
     alive = false;
     cancelAnimationFrame(raf);
-    clearInterval(clockTimer);
+    clearInterval(timer);
     window.removeEventListener(orientEvent, onOrientation);
     document.removeEventListener("visibilitychange", onVis);
     if (geoWatch != null) navigator.geolocation.clearWatch(geoWatch);
     if (recorder && recorder.state !== "inactive") {
-      // Let the recorder flush, then release the camera and mic.
-      const cam = camStream, mic = audioStream;
-      recorder.addEventListener("stop", () => { cam?.getTracks().forEach(t => t.stop()); mic?.getTracks().forEach(t => t.stop()); });
+      const c = cam, m = mic;
+      recorder.addEventListener("stop", () => { c?.getTracks().forEach(t => t.stop()); m?.getTracks().forEach(t => t.stop()); });
       recorder.stop();
     } else {
-      camStream?.getTracks().forEach(t => t.stop());
-      audioStream?.getTracks().forEach(t => t.stop());
+      cam?.getTracks().forEach(t => t.stop());
+      mic?.getTracks().forEach(t => t.stop());
     }
-    wakeLock?.release?.().catch?.(() => {});
+    wake?.release?.().catch?.(() => {});
     root.onclick = null;
   };
-}
-
-function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
-function toastIn(root, msg) {
-  const t = document.createElement("div");
-  t.className = "toast";
-  t.textContent = msg;
-  document.body.appendChild(t);
-  setTimeout(() => t.remove(), 2600);
 }

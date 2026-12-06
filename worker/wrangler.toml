@@ -13,3 +13,8 @@ crons = ["*/15 * * * *"]
 [[kv_namespaces]]
 binding = "FEED"
 id = "b4a2bc1078c04746be2e88d9568d673d"
+
+# Development: adds two clearly-labelled TEST launches at Cape Canaveral
+# (one ~15 min out, repeating every 30 min; one 2+ days out). Set to "0" for real users.
+[vars]
+DEV_FAKES = "1"

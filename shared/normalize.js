@@ -56,7 +56,7 @@ export function estimateTrajectory(l, padLat, regionKey) {
   }
 
   const out = (az, confidence, note) => ({ azimuthDeg: az, confidence, kind: "ascent", note });
-  const isISS = /\b(iss|crs|crew-?\d|dragon|cygnus|starliner|axiom|ax-\d|ng-\d|soyuz ms|progress ms|htv)\b/.test(text) || orbit === "ISS";
+  const isISS = /\b(iss|crs|crew-?\d+|dragon|cygnus|starliner|axiom|ax-\d+|ng-\d+|soyuz ms|progress ms|htv)\b/.test(text) || orbit === "ISS";
   const isPolar = orbit === "SSO" || orbit === "PO" || orbitName.includes("polar") || orbitName.includes("sun-synchronous");
   const isGeo = ["GTO", "GEO", "GSO", "SUPER-GTO"].includes(orbit) || orbitName.includes("geo");
   const isDeep = ["TLI", "HELIOCENTRIC", "HELIO-N", "LO", "MARS", "L1", "L2", "SE-L1", "SE-L2", "EL2", "LUNAR"].includes(orbit) ||

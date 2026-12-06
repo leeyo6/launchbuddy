@@ -6,7 +6,39 @@
 // Bindings (wrangler.toml): FEED (KV namespace)
 // Optional secret: LL2_API_KEY (thespacedevs.com Patreon key, lifts rate limits)
 
-import { buildFeed } from "../../shared/normalize.js";
+import { buildFeed, clean } from "../../shared/normalize.js";
+
+// ---------- Test launches (development only) ----------
+// Turned on by DEV_FAKES = "1" in wrangler.toml. Clearly flagged isTest so the app labels them.
+// "Soon" repeats every 30 min: T-20 min at the start of each half hour, down to T+10 min,
+// so you can always test both the countdown and the after-liftoff tracking.
+function devLaunches(now = Date.now()) {
+  const MIN = 60 * 1000, DAY = 24 * 60 * MIN;
+  const soon = Math.floor(now / (30 * MIN)) * 30 * MIN + 20 * MIN;
+  const later = Math.floor(now / DAY) * DAY + 2 * DAY + 23 * 60 * MIN + 20 * MIN; // 23:20 UTC ≈ 6:20 PM ET, near sunset
+  const raw = (id, name, mission, pad, lat, lon, net, orbit, desc) => ({
+    id, name, slug: id, net: new Date(net).toISOString(),
+    net_precision: { name: "Minute" },
+    window_start: new Date(net).toISOString(), window_end: new Date(net + 2 * 3600 * 1000).toISOString(),
+    status: { abbrev: "Go", name: "Go for Launch", description: "TEST LAUNCH, not real. Shown while LaunchBuddy is in development." },
+    launch_service_provider: { name: "SpaceX" },
+    rocket: { configuration: { name: "Falcon 9", full_name: "Falcon 9 Block 5" } },
+    mission: { name: mission, type: "Test", description: desc, orbit },
+    pad: {
+      id: -1, name: pad, latitude: lat, longitude: lon,
+      location: { id: 12, name: "Cape Canaveral SFS, FL, USA", country: { alpha_2_code: "US" }, timezone_name: "America/New_York" },
+    },
+    probability: 90, webcast_live: false, last_updated: new Date(Math.floor(now / (30 * MIN)) * 30 * MIN).toISOString(),
+  });
+  return [
+    raw("test-soon", "Falcon 9 Block 5 | Starlink Group 10-TEST", "Starlink Group 10-TEST", "Space Launch Complex 40",
+      28.56194122, -80.57735736, soon, { name: "Low Earth Orbit", abbrev: "LEO" },
+      "Test launch modeled on a typical Starlink flight from SLC-40: northeast up the coast. Not a real launch."),
+    raw("test-later", "Falcon 9 Block 5 | Crew-13 (TEST)", "Crew-13 (TEST)", "Launch Complex 39A",
+      28.60822681, -80.60428186, later, { name: "Low Earth Orbit", abbrev: "LEO" },
+      "Test launch modeled on a crew flight to the space station from LC-39A around sunset. Not a real launch."),
+  ].map(l => ({ ...clean(l), isTest: true }));
+}
 
 const LL2_PROD = "https://ll.thespacedevs.com/2.3.0";
 const LL2_DEV = "https://lldev.thespacedevs.com/2.3.0"; // unthrottled but can lag behind
@@ -123,8 +155,9 @@ export default {
     if (!feed) return json({ error: "feed unavailable", launches: [] }, 503, { "Cache-Control": "no-store" });
 
     const ageMs = Date.now() - new Date(feed.fetchedAt).getTime();
-    return json({ ...feed, stale: ageMs > STALE_AFTER_MS, ageSeconds: Math.round(ageMs / 1000) }, 200, {
-      "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
+    const launches = env.DEV_FAKES === "1" ? [...devLaunches(), ...feed.launches] : feed.launches;
+    return json({ ...feed, launches, stale: ageMs > STALE_AFTER_MS, ageSeconds: Math.round(ageMs / 1000) }, 200, {
+      "Cache-Control": "public, max-age=60",
     });
   },
 
