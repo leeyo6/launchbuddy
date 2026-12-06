@@ -3,7 +3,10 @@
 import { distanceKm, bearing, wrap180, skyPosition, ASCENT, compassWord } from "./geo.js";
 
 const PATH_T = [20, 40, 60, 90, 120, 150];  // predicted path dots (seconds after liftoff)
-const DEG_ACROSS = 62;                         // rough horizontal field of view of a phone camera
+// Phone main cameras see about 69° across the sensor's long side. What actually shows on
+// screen depends on the video shape and how it's cropped to fill the screen; see fov().
+const SENSOR_LONG_FOV = 69;
+const RAD = Math.PI / 180;
 
 function ascentAt(t) {
   if (t <= 0) return ASCENT[0];
@@ -40,7 +43,7 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
     ${PATH_T.map(() => `<div class="vf-path"></div>`).join("")}
     <div class="vf-target"><div class="arrow"></div><div class="dot"></div><div class="lbl">Pad</div></div>
     <div class="vf-ring"></div>
-    <div class="vf-hint"><b>Starting…</b><span></span></div>
+    <div class="vf-hint"><b>Starting…</b><span></span><button class="btn" data-perm style="display:none;margin:10px auto 0;pointer-events:auto">Turn on compass</button></div>
 
     <div class="vf-top">
       <button class="vf-x" data-back aria-label="Close">✕</button>
@@ -58,13 +61,6 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
       </div>
     </div>
 
-    <div class="vf-start">
-      <div style="font-size:46px">🔭</div>
-      <h2>Find the launch</h2>
-      <p>Hold your phone up like you're taking a photo and follow the marker. After liftoff it follows the rocket.</p>
-      <button class="btn primary" data-start>Start</button>
-      <button class="link" data-back>Not now</button>
-    </div>
   </div>`;
 
   const $ = s => root.querySelector(s);
@@ -78,40 +74,53 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
   // ---------- sensors
   const orientEvent = "ondeviceorientationabsolute" in window ? "deviceorientationabsolute" : "deviceorientation";
   function onOrientation(e) {
+    const a = (typeof e.alpha === "number" ? e.alpha : 0) * RAD;
+    const b = (typeof e.beta === "number" ? e.beta : 90) * RAD;
+    const g = (typeof e.gamma === "number" ? e.gamma : 0) * RAD;
+    // Direction the back camera points, in world east/north/up (device -Z rotated by alpha, beta, gamma).
+    const east = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
+    const north = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
+    const up = -Math.cos(b) * Math.cos(g);
+    pitch = Math.asin(Math.max(-1, Math.min(1, up))) / RAD;  // 0 = horizon, + = above
+    tilted = Math.abs(e.gamma || 0) > 60 || pitch < -50;
     let h = null;
-    if (typeof e.webkitCompassHeading === "number" && !Number.isNaN(e.webkitCompassHeading)) h = e.webkitCompassHeading;
-    else if (typeof e.alpha === "number" && (e.absolute || orientEvent === "deviceorientation")) h = (360 - e.alpha) % 360;
-    const beta = typeof e.beta === "number" ? e.beta : 90;
-    const gamma = typeof e.gamma === "number" ? e.gamma : 0;
-    pitch = beta - 90;                                  // 0 = camera pointing at the horizon
-    tilted = Math.abs(gamma) > 50 || beta < 15;
+    if (typeof e.webkitCompassHeading === "number" && !Number.isNaN(e.webkitCompassHeading)) h = e.webkitCompassHeading; // iOS: true-ish heading of the back camera
+    else if (typeof e.alpha === "number" && (e.absolute || orientEvent === "deviceorientation")) h = Math.atan2(east, north) / RAD;
     if (h == null || Number.isNaN(h)) return;
     compass = "live";
     h = ((h % 360) + 360) % 360;
     if (smoothed == null) smoothed = h;
     else if (!tilted) {
       const d = wrap180(h - smoothed);
-      if (Math.abs(d) >= 0.4) smoothed = (((smoothed + d * (Math.abs(d) > 15 ? 0.5 : 0.2)) % 360) + 360) % 360;
+      if (Math.abs(d) >= 0.2) smoothed = (((smoothed + d * (Math.abs(d) > 10 ? 0.6 : 0.35)) % 360) + 360) % 360;
     }
     heading = smoothed;
   }
 
+  // The Viewfinder button already asked for compass access during the tap (iOS requires a tap).
+  // We just listen; if nothing arrives, offer a button to ask again.
   async function start() {
-    $(".vf-start").remove();
-    try {
-      if (typeof DeviceOrientationEvent?.requestPermission === "function") {
-        compass = (await DeviceOrientationEvent.requestPermission()) === "granted" ? "pending" : "none";
-      }
-    } catch { compass = "none"; }
     if (typeof DeviceOrientationEvent === "undefined") compass = "none";
-    if (compass !== "none") window.addEventListener(orientEvent, onOrientation, { passive: true });
-    setTimeout(() => { if (compass === "pending") compass = "none"; }, 3000); // desktops never send readings
+    else window.addEventListener(orientEvent, onOrientation, { passive: true });
+    setTimeout(() => {
+      if (compass !== "pending" || !alive) return;
+      if (typeof DeviceOrientationEvent?.requestPermission === "function") $("[data-perm]").style.display = "block";
+      else compass = "none"; // laptops never send readings
+    }, 2500);
     if (navigator.geolocation) {
       geoWatch = navigator.geolocation.watchPosition(p => { user = { lat: p.coords.latitude, lon: p.coords.longitude }; }, () => {}, { enableHighAccuracy: true, maximumAge: 15000 });
     }
     try { wake = await navigator.wakeLock?.request("screen"); } catch { /* unsupported */ }
     camOn();
     raf = requestAnimationFrame(frame);
+  }
+
+  async function askCompass() {
+    try {
+      const r = await DeviceOrientationEvent.requestPermission();
+      $("[data-perm]").style.display = "none";
+      if (r !== "granted") compass = "none";
+    } catch { compass = "none"; }
   }
 
   // ---------- camera & recording
@@ -189,13 +198,25 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
     return { az: sp.az, elev: sp.elev, label: t > 150 ? "Last seen" : "Rocket" };
   }
 
-  // Screen position for a sky direction, relative to where the phone points.
+  // Focal length in screen pixels for what the camera actually shows. The video fills the
+  // screen with object-fit: cover, so we work out how much of the frame is cropped away.
+  function focalPx(W, H) {
+    const vw = video.videoWidth || 1080, vh = video.videoHeight || 1920; // default: 16:9 held upright
+    const tanPerVideoPx = Math.tan((SENSOR_LONG_FOV / 2) * RAD) / (Math.max(vw, vh) / 2);
+    const scale = Math.max(W / vw, H / vh);          // video px -> screen px
+    return scale / tanPerVideoPx;                     // screen px per unit tan(angle)
+  }
+
+  // Screen position for a sky direction, like a camera lens sees it (so it stays pinned to the sky).
   function project(azDeg, elevDeg, W, H) {
-    const ppd = W / DEG_ACROSS;
+    const f = focalPx(W, H);
     const cx = W / 2, cy = H * 0.44;
     const dx = wrap180(azDeg - (heading ?? azDeg));
     const dy = elevDeg - (pitch ?? elevDeg);
-    return { x: cx + dx * ppd, y: cy - dy * ppd, dx, dy };
+    const behind = Math.abs(dx) >= 80 || Math.abs(dy) >= 80;
+    const x = behind ? cx + Math.sign(dx || 1) * W * 4 : cx + f * Math.tan(dx * RAD);
+    const y = behind ? cy - Math.sign(dy) * H * 4 : cy - f * Math.tan(dy * RAD) / Math.cos(dx * RAD);
+    return { x, y, dx, dy };
   }
 
   function frame() {
@@ -211,8 +232,8 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
       tgtEl.style.display = "none";
       pathEls.forEach(p => (p.style.display = "none"));
       hint.className = "";
-      hint.textContent = compass === "none" ? `Face ${compassWord(tgt.az)} (${Math.round(tgt.az)}°)` : "Calibrating compass…";
-      hintSub.textContent = compass === "none" ? "No compass on this device" : "Wave your phone in a figure 8";
+      hint.textContent = compass === "none" ? `Face ${compassWord(tgt.az)} (${Math.round(tgt.az)}°)` : `Face ${compassWord(tgt.az)}`;
+      hintSub.textContent = compass === "none" ? "Compass is off" : "";
     } else {
       // Target marker, clamped to the screen edge with an arrow when it's off-screen.
       const p = project(tgt.az, tgt.elev, W, H);
@@ -269,7 +290,7 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
     const b = e.target.closest("button");
     if (!b) return;
     if (b.hasAttribute("data-back")) { if (recorder) stopRec(); else onBack(); }
-    else if (b.hasAttribute("data-start")) start();
+    else if (b.hasAttribute("data-perm")) askCompass();
     else if (b.hasAttribute("data-cam")) cam ? camOff() : camOn();
     else if (b.hasAttribute("data-rec")) recorder ? stopRec() : startRec();
   };
@@ -280,6 +301,7 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
   document.addEventListener("visibilitychange", onVis);
   tick();
   timer = setInterval(tick, 250);
+  start();
 
   return function cleanup() {
     alive = false;

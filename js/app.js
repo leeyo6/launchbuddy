@@ -236,7 +236,7 @@ function bodyHtml(l) {
         <span class="t"><b>${esc(b.name)}</b>${esc(b.cost === "free" ? "Free" : b.cost === "ticketed" ? "Tickets" : "Fee")} · ${esc(fmtMi(b.fromPad))} mi from pad${b.fromYou != null ? ` · ${esc(fmtMi(b.fromYou))} mi from you` : ""}</span>
         <span class="go">Go ›</span></a>` : ""}
     <div class="btns">
-      <a class="btn primary" href="#/view/${encodeURIComponent(l.id)}">◎ Viewfinder</a>
+      <a class="btn primary" data-view href="#/view/${encodeURIComponent(l.id)}">◎ Viewfinder</a>
       <button class="btn icon" data-remind aria-label="Remind me">🔔</button>
       <button class="btn icon" data-share aria-label="Share">↗</button>
     </div>
@@ -318,6 +318,10 @@ function toggle(id) {
 }
 
 function onListClick(e) {
+  // iPhones only allow compass access from a tap, so ask right here, then open the viewfinder.
+  if (e.target.closest("[data-view]") && typeof window.DeviceOrientationEvent?.requestPermission === "function") {
+    DeviceOrientationEvent.requestPermission().catch(() => {});
+  }
   const t = e.target.closest("[data-toggle],[data-scope],[data-loc],[data-retry],[data-remind],[data-share]");
   if (!t) return;
   if (t.hasAttribute("data-toggle")) return toggle(t.closest(".row").dataset.id);

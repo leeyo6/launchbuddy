@@ -181,11 +181,6 @@ button { cursor: pointer; }
 .vf-rec.on i { width: 26px; height: 26px; border-radius: 7px; }
 .vf-rectime { position: absolute; top: calc(var(--safe-top) + 64px); left: 50%; transform: translateX(-50%); background: var(--red); padding: 3px 11px; border-radius: 999px; font-size: 13px; font-weight: 800; display: none; }
 
-.vf-start { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 30px; background: rgba(5,7,13,0.92); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
-.vf-start h2 { font-size: 22px; letter-spacing: -0.4px; }
-.vf-start p { color: var(--muted); max-width: 290px; font-size: 14px; }
-.vf-start .btn { padding: 15px 34px; font-size: 16px; }
-.vf-start .link { color: var(--muted); font-size: 14px; padding: 8px; }
 
 .vf-sheet { position: absolute; inset: 0; z-index: 8; background: rgba(0,0,0,0.6); display: flex; align-items: flex-end; }
 .vf-sheet .sheet video { width: 100%; max-height: 42vh; border-radius: 14px; background: #000; }
