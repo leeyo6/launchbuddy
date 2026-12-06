@@ -46,7 +46,6 @@
     .kv { display: flex; justify-content: space-between; align-items: center; }
     .val { color: #fff; font-weight: 700; font-family: monospace; }
 
-    /* Visual Path Strip */
     #path-track {
       position: relative; height: 26px; margin-top: 8px;
       background: rgba(255, 255, 255, 0.06);
@@ -68,7 +67,6 @@
       display: flex; justify-content: space-between; font-size: 10px; color: #8fa1bf; margin-top: 3px;
     }
 
-    /* Center Reticle */
     #reticle-wrap {
       position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       display: flex; flex-direction: column; align-items: center; pointer-events: none;
@@ -95,7 +93,6 @@
       background: rgba(0,0,0,0.8); padding: 3px 9px; border-radius: 10px; text-align: center;
     }
 
-    /* Bottom Launch & Acoustic Card */
     .feed-bar {
       display: flex; justify-content: space-between; align-items: center; gap: 6px;
       font-size: 11px; color: #9fb0c8; margin-bottom: 6px;
@@ -142,7 +139,6 @@
   <video id="viewfinder" autoplay playsinline muted></video>
 
   <div id="hud">
-    <!-- Top Info & Path Card -->
     <div class="card">
       <div class="top-controls">
         <span class="badge badge-warn" id="compass-badge">STANDBY</span>
@@ -179,7 +175,6 @@
       </div>
     </div>
 
-    <!-- Center Sightline Reticle -->
     <div id="reticle-wrap">
       <div id="guidance-arrow">&lt;&lt; TURN LEFT</div>
       <div id="crosshair">
@@ -189,7 +184,6 @@
       <div id="flight-trend">TRAJECTORY PENDING</div>
     </div>
 
-    <!-- Bottom Liftoff & Acoustic Timing Card -->
     <div class="card">
       <div class="feed-bar">
         <span class="feed-mission" id="feed-mission-label">Manual Schedule</span>
@@ -201,7 +195,7 @@
       <div class="t0-bar">
         <span>Liftoff T-0 (local):</span>
         <div style="display:flex; gap:4px; align-items:center;">
-          <input type="time" id="t0-time-input" class="t0-input" step="1">
+          <input type="time" id="t0-time-input" class="t0-input">
           <button class="mini-btn" id="btn-set-t0">+5m</button>
         </div>
       </div>
@@ -254,6 +248,11 @@
     let cameraStream = null;
     let isCamRunning = true;
     let isDirty = true;
+
+    window.addEventListener("error", (ev) => {
+      const status = document.getElementById("feed-status-label");
+      if (status) status.innerText = `Err: ${ev.message || "JS"}`;
+    });
 
     function calculateBearing(lat1, lon1, lat2, lon2) {
       const φ1 = lat1 * 0.0174532925, φ2 = lat2 * 0.0174532925;
@@ -325,45 +324,39 @@
     }
 
     function applyLaunchData(feed, sourceLabel) {
-      try {
-        const launches = Array.isArray(feed?.launches) ? feed.launches : [];
-        if (!launches.length) return;
+      const launches = Array.isArray(feed?.launches) ? feed.launches : [];
+      if (!launches.length) return;
 
-        const nowMs = Date.now();
-        const launch =
-          launches.find(l => l.netIso && new Date(l.netIso).getTime() >= nowMs - 600000) ||
-          launches[0];
-        if (!launch) return;
+      const nowMs = Date.now();
+      const launch =
+        launches.find(l => (l.netIso || l.net) && new Date(l.netIso || l.net).getTime() >= nowMs - 600000) ||
+        launches[0];
+      if (!launch) return;
 
-        const missionEl = document.getElementById("feed-mission-label");
-        const statusEl = document.getElementById("feed-status-label");
-        if (missionEl) missionEl.innerText = launch.name || "Space Coast Launch";
-        if (statusEl) statusEl.innerText = sourceLabel || "Live";
+      document.getElementById("feed-mission-label").innerText = launch.name || "Space Coast Launch";
+      document.getElementById("feed-status-label").innerText = sourceLabel || "Live";
 
-        if (!manualOverride) {
-          if (launch.pad && PADS[launch.pad]) {
-            activePad = PADS[launch.pad];
-            document.getElementById("pad-select").value = launch.pad;
-          }
-          if (launch.corridor && CORRIDORS[launch.corridor]) {
-            activeCorridor = CORRIDORS[launch.corridor];
-            document.getElementById("corridor-select").value = launch.corridor;
-          }
-          if (launch.netIso) {
-            const parsed = new Date(launch.netIso);
-            if (!Number.isNaN(parsed.getTime())) {
-              liftoffDate = parsed;
-              const hh = String(parsed.getHours()).padStart(2, "0");
-              const mm = String(parsed.getMinutes()).padStart(2, "0");
-              const ss = String(parsed.getSeconds()).padStart(2, "0");
-              document.getElementById("t0-time-input").value = `${hh}:${mm}:${ss}`;
-            }
-          }
-          updateStaticGeometry();
-          updateClockReadouts();
+      if (!manualOverride) {
+        if (launch.pad && PADS[launch.pad]) {
+          activePad = PADS[launch.pad];
+          document.getElementById("pad-select").value = launch.pad;
         }
-      } catch (err) {
-        console.error("Error applying feed data:", err);
+        if (launch.corridor && CORRIDORS[launch.corridor]) {
+          activeCorridor = CORRIDORS[launch.corridor];
+          document.getElementById("corridor-select").value = launch.corridor;
+        }
+        const rawNet = launch.netIso || launch.net;
+        if (rawNet) {
+          const parsed = new Date(rawNet);
+          if (!Number.isNaN(parsed.getTime())) {
+            liftoffDate = parsed;
+            const hh = String(parsed.getHours()).padStart(2, "0");
+            const mm = String(parsed.getMinutes()).padStart(2, "0");
+            document.getElementById("t0-time-input").value = `${hh}:${mm}`;
+          }
+        }
+        updateStaticGeometry();
+        updateClockReadouts();
       }
     }
 
@@ -386,7 +379,7 @@
       if (force) manualOverride = false;
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
+      const timer = setTimeout(() => controller.abort(), 4000);
 
       try {
         document.getElementById("feed-status-label").innerText = "Syncing...";
@@ -396,24 +389,16 @@
         localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(data));
         applyLaunchData(data, "Live Feed");
       } catch (err) {
-        document.getElementById("feed-status-label").innerText = "Cached/Offline";
+        document.getElementById("feed-status-label").innerText = "Cached/Err";
       } finally {
         clearTimeout(timer);
       }
     }
 
-   window.addEventListener("error", (ev) => {
-      const status = document.getElementById("sightline-status");
-      if (status) {
-        status.innerText = `ERR: ${ev.message || "Script error"}`;
-        status.style.color = "#ff5252";
-      }
-    });
-    
     document.getElementById('btn-start').addEventListener('click', () => {
       document.getElementById('start-screen').style.display = 'none';
       setCompassBadge("STARTING", true);
-    
+
       if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
         DeviceOrientationEvent.requestPermission()
           .then(res => {
@@ -433,15 +418,15 @@
       } else {
         setCompassBadge("NO SENSOR", true);
       }
-    
+
       loadCachedFeed();
       syncLaunchFeed(false);
-    
+
       fetchPosition();
       setInterval(fetchPosition, 30000);
       setInterval(updateClockReadouts, 1000);
       setInterval(() => syncLaunchFeed(false), 300000);
-    
+
       startCamera();
       requestAnimationFrame(renderLoop);
     });
@@ -473,7 +458,7 @@
       const parts = val.split(":").map(Number);
       const now = new Date();
       const target = new Date(now);
-      target.setHours(parts[0] || 0, parts[1] || 0, parts[2] || 0, 0);
+      target.setHours(parts[0] || 0, parts[1] || 0, 0, 0);
       if (target.getTime() < now.getTime() - 3600000) {
         target.setDate(target.getDate() + 1);
       }
@@ -487,8 +472,7 @@
       liftoffDate = target;
       const hh = String(target.getHours()).padStart(2, "0");
       const mm = String(target.getMinutes()).padStart(2, "0");
-      const ss = String(target.getSeconds()).padStart(2, "0");
-      document.getElementById('t0-time-input').value = `${hh}:${mm}:${ss}`;
+      document.getElementById('t0-time-input').value = `${hh}:${mm}`;
       updateClockReadouts();
     });
 
@@ -554,548 +538,7 @@
     function updateClockReadouts() {
       if (!liftoffDate) {
         document.getElementById('liftoff-clock').innerText = "MANUAL";
-        document.getElementById('liftoff-target-str').innerText = "Tap +5m or pick T-0";
-        if (soundDelaySec !== null) {
-          document.getElementById('rumble-clock-str').innerText = `Transit: ~${soundDelaySec}s after T-0`;
-        }
-        return;
-      }
-
-      const nowMs = Date.now();
-      const secToLiftoff = (liftoffDate.getTime() - nowMs) / 1000;
-      document.getElementById('liftoff-clock').innerText = formatSignedSeconds(secToLiftoff);
-      document.getElementById('liftoff-target-str').innerText = `T-0: ${formatClockTime(liftoffDate)}`;
-
-      if (soundDelaySec !== null) {
-        const rumbleDate = new Date(liftoffDate.getTime() + soundDelaySec * 1000);
-        const secToRumble = (rumbleDate.getTime() - nowMs) / 1000;
-        document.getElementById('sound-arrival-timer').innerText = formatSignedSeconds(secToRumble);
-        document.getElementById('rumble-clock-str').innerText = `Hit: ${formatClockTime(rumbleDate)}`;
-      }
-    }
-
-    function onOrientation(e) {
-      let heading = e.webkitCompassHeading !== undefined ? e.webkitCompassHeading : (360 - e.alpha);
-      if (heading !== null && !isNaN(heading)) {
-        currentHeading = heading;
-        isDirty = true;
-      }
-    }
-
-    function updateFlightPathUI() {
-      if (userLat === null) return;
-
-      const arc = getArcPoints(userLat, userLon, activeCorridor.azimuth);
-      const liftoffAz = Math.round(arc[0].az);
-      const t90Pt = arc[arc.length - 1];
-      const t90Az = Math.round(t90Pt.az);
-      const delta = wrap180(t90Az - liftoffAz);
-
-      document.getElementById('t90-elev').innerText = `${Math.max(0, Math.round(t90Pt.elevDeg))} deg`;
-
-      const trendDir = delta > 3 ? "drifts RIGHT ->" : delta < -3 ? "<- drifts LEFT" : "climbs ~STRAIGHT";
-      document.getElementById('flight-trend').innerText =
-        `T+0s ${liftoffAz} deg -> T+90s ${t90Az} deg (${trendDir})`;
-
-      const refHeading = currentHeading !== null ? currentHeading : targetAzimuth;
-      if (refHeading === null) return;
-
-      const spanDeg = 30;
-      const byT = {};
-      arc.forEach(pt => { byT[pt.t] = pt.az; });
-
-      const setDot = (id, azVal) => {
-        const el = document.getElementById(id);
-        if (!el || azVal === undefined) return;
-        const rel = wrap180(azVal - refHeading);
-        const clamped = Math.max(-spanDeg, Math.min(spanDeg, rel));
-        const pct = 50 + (clamped / spanDeg) * 45;
-        el.style.left = `${pct}%`;
-        el.style.display = 'block';
-      };
-
-      setDot('dot-0', byT[0]);
-      setDot('dot-30', byT[30]);
-      setDot('dot-90', byT[90]);
-    }
-
-    function renderLoop() {
-      if (isDirty) {
-        if (userLat !== null) {
-          updateFlightPathUI();
-        }
-
-        if (currentHeading !== null) {
-          document.getElementById('current-heading').innerText = `${Math.round(currentHeading)} deg`;
-
-          if (targetAzimuth !== null) {
-            const diff = wrap180(targetAzimuth - currentHeading);
-            const ch = document.getElementById('crosshair');
-            const arrow = document.getElementById('guidance-arrow');
-            const status = document.getElementById('sightline-status');
-
-            if (Math.abs(diff) < 5) {
-              ch.className = "locked";
-              arrow.style.display = "none";
-              status.innerText = "ALIGNED ON PAD";
-              status.style.color = "#00e676";
-            } else {
-              ch.className = "";
-              arrow.style.display = "block";
-              status.innerText = `${Math.abs(Math.round(diff))} deg OFF`;
-              status.style.color = "#fff";
-              arrow.innerText = diff > 0 ? "TURN RIGHT >>" : "<< TURN LEFT";
-            }
-          }
-        } else if (targetAzimuth !== null) {
-          document.getElementById('sightline-status').innerText = "COMPASS UNAVAILABLE - USE PATH BAR";
-        }
-
-        isDirty = false;
-      }
-      requestAnimationFrame(renderLoop);
-    }
-  </script>
-</body>
-</html><!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Space Coast Launch Sightline Spotter</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
-    body, html { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; color: #fff; }
-
-    #viewfinder {
-      position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1;
-    }
-
-    #hud {
-      position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2;
-      display: flex; flex-direction: column; justify-content: space-between;
-      padding: 12px; pointer-events: none;
-    }
-
-    .card {
-      background: rgba(10, 14, 22, 0.9);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: 10px;
-      padding: 10px 12px;
-      pointer-events: auto;
-    }
-
-    .top-controls {
-      display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;
-      margin-bottom: 6px;
-    }
-
-    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 800; text-transform: uppercase; }
-    .badge-live { background: #00e676; color: #000; }
-    .badge-warn { background: #ffb300; color: #000; }
-
-    .mini-select, .mini-btn {
-      background: #182030; color: #fff; border: 1px solid rgba(255,255,255,0.22);
-      border-radius: 6px; font-size: 11px; padding: 3px 6px; font-family: monospace; cursor: pointer;
-    }
-
-    .grid-2 {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-size: 12px; color: #aab2c5;
-    }
-    .kv { display: flex; justify-content: space-between; align-items: center; }
-    .val { color: #fff; font-weight: 700; font-family: monospace; }
-
-    /* Visual Path Strip */
-    #path-track {
-      position: relative; height: 26px; margin-top: 8px;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(144, 202, 249, 0.3);
-      border-radius: 6px; overflow: hidden;
-    }
-    #path-center-tick {
-      position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
-      background: rgba(255, 255, 255, 0.3); transform: translateX(-0.5px);
-    }
-    .path-dot {
-      position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%;
-      transform: translate(-50%, -50%); display: none;
-    }
-    .dot-start { background: #00e676; }
-    .dot-mid { background: #64b5f6; width: 8px; height: 8px; }
-    .dot-end { background: #ffeb3b; border: 1px solid #000; }
-    .path-legend {
-      display: flex; justify-content: space-between; font-size: 10px; color: #8fa1bf; margin-top: 3px;
-    }
-
-    /* Center Reticle */
-    #reticle-wrap {
-      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
-      display: flex; flex-direction: column; align-items: center; pointer-events: none;
-      width: 92%; max-width: 340px;
-    }
-    #guidance-arrow {
-      font-size: 16px; font-weight: 900; color: #ffeb3b; background: rgba(0,0,0,0.75);
-      padding: 3px 10px; border-radius: 8px; margin-bottom: 6px; display: none;
-    }
-    #crosshair {
-      width: 72px; height: 72px; border-radius: 50%;
-      border: 2px dashed rgba(255, 255, 255, 0.55);
-      display: flex; align-items: center; justify-content: center;
-    }
-    #crosshair.locked {
-      border: 3px solid #00e676;
-    }
-    #sightline-status {
-      margin-top: 6px; font-size: 11px; font-weight: 800;
-      background: rgba(0,0,0,0.8); padding: 3px 9px; border-radius: 10px;
-    }
-    #flight-trend {
-      margin-top: 4px; font-size: 11px; color: #90caf9; font-weight: 600;
-      background: rgba(0,0,0,0.8); padding: 3px 9px; border-radius: 10px; text-align: center;
-    }
-
-    /* Bottom Launch & Acoustic Card */
-    .t0-bar {
-      display: flex; justify-content: space-between; align-items: center; gap: 6px;
-      font-size: 11px; color: #b0b8c8; margin-bottom: 6px;
-    }
-    .t0-input {
-      background: #182030; color: #fff; border: 1px solid rgba(255,255,255,0.22);
-      border-radius: 6px; padding: 3px 6px; font-size: 11px; font-family: monospace; width: 118px;
-    }
-    .bottom-grid {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; text-align: center;
-    }
-    .metric-label { font-size: 10px; color: #8e99ad; text-transform: uppercase; }
-    .metric-big { font-size: 20px; font-weight: 800; color: #00e676; font-family: monospace; margin-top: 2px; }
-    .metric-sub { font-size: 11px; color: #c5cde0; margin-top: 2px; font-family: monospace; }
-
-    #start-screen {
-      position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;
-      background: #0b0f19; display: flex; flex-direction: column;
-      justify-content: center; align-items: center; padding: 24px; text-align: center;
-    }
-    .btn-start {
-      background: #00e676; color: #000; font-size: 16px; font-weight: 800;
-      padding: 14px 28px; border-radius: 24px; border: none; cursor: pointer; margin-top: 20px;
-    }
-  </style>
-</head>
-<body>
-
-  <div id="start-screen">
-    <h2 style="font-size: 22px; margin-bottom: 8px;">Space Coast Spotter</h2>
-    <p style="color: #8892b0; font-size: 13px; max-width: 290px; line-height: 1.4;">
-      Sightline bearing, post-liftoff trajectory, liftoff countdown, and acoustic rumble clock.
-    </p>
-    <button class="btn-start" id="btn-start">ACTIVATE SPOTTER</button>
-  </div>
-
-  <video id="viewfinder" autoplay playsinline muted></video>
-
-  <div id="hud">
-    <!-- Top Info & Path Card -->
-    <div class="card">
-      <div class="top-controls">
-        <span class="badge badge-warn" id="compass-badge">STANDBY</span>
-        <select id="pad-select" class="mini-select">
-          <option value="SLC-40">Pad: SLC-40</option>
-          <option value="LC-39A">Pad: LC-39A</option>
-          <option value="SLC-41">Pad: SLC-41</option>
-        </select>
-        <select id="corridor-select" class="mini-select">
-          <option value="NE">NE (43 deg)</option>
-          <option value="SE">SE (120 deg)</option>
-          <option value="S">S (160 deg)</option>
-        </select>
-        <button class="mini-btn" id="btn-toggle-cam">Pause Cam</button>
-      </div>
-
-      <div class="grid-2">
-        <div class="kv"><span>Pad Az:</span><span class="val" id="target-bearing">-- deg</span></div>
-        <div class="kv"><span>Heading:</span><span class="val" id="current-heading">-- deg</span></div>
-        <div class="kv"><span>Range:</span><span class="val" id="pad-dist">-- mi</span></div>
-        <div class="kv"><span>T+90s Elev:</span><span class="val" id="t90-elev">-- deg</span></div>
-      </div>
-
-      <div id="path-track">
-        <div id="path-center-tick"></div>
-        <div id="dot-0" class="path-dot dot-start"></div>
-        <div id="dot-30" class="path-dot dot-mid"></div>
-        <div id="dot-90" class="path-dot dot-end"></div>
-      </div>
-      <div class="path-legend">
-        <span>Green: T+0s Pad</span>
-        <span>Blue: T+30s</span>
-        <span>Yellow: T+90s</span>
-      </div>
-    </div>
-
-    <!-- Center Sightline Reticle -->
-    <div id="reticle-wrap">
-      <div id="guidance-arrow">&lt;&lt; TURN LEFT</div>
-      <div id="crosshair">
-        <div style="width: 6px; height: 6px; background: #fff; border-radius: 50%;"></div>
-      </div>
-      <div id="sightline-status">ACQUIRING POSITION</div>
-      <div id="flight-trend">TRAJECTORY PENDING</div>
-    </div>
-
-    <!-- Bottom Liftoff & Acoustic Timing Card -->
-    <div class="card">
-      <div class="t0-bar">
-        <span>Liftoff T-0 (local):</span>
-        <div style="display:flex; gap:4px; align-items:center;">
-          <input type="time" id="t0-time-input" class="t0-input" step="1">
-          <button class="mini-btn" id="btn-set-t0">+5m</button>
-        </div>
-      </div>
-      <div class="bottom-grid">
-        <div>
-          <div class="metric-label">Liftoff Clock</div>
-          <div class="metric-big" id="liftoff-clock">MANUAL</div>
-          <div class="metric-sub" id="liftoff-target-str">Set T-0 or use +T</div>
-        </div>
-        <div>
-          <div class="metric-label">Sound Rumble</div>
-          <div class="metric-big" id="sound-arrival-timer">--m --s</div>
-          <div class="metric-sub" id="rumble-clock-str">ETA: --:--:--</div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    const FEED_URL = "https://launch-feed.leeyo6.workers.dev";
-    
-    const PADS = {
-      "SLC-40": { lat: 28.5619, lon: -80.5772, altKm: 0.02 },
-      "LC-39A": { lat: 28.6083, lon: -80.6041, altKm: 0.02 },
-      "SLC-41": { lat: 28.5834, lon: -80.5828, altKm: 0.02 }
-    };
-
-    const CORRIDORS = {
-      NE: { azimuth: 43, label: "NE" },
-      SE: { azimuth: 120, label: "SE" },
-      S:  { azimuth: 160, label: "S" }
-    };
-
-    const WAYPOINTS = [
-      { t: 0,  downrangeKm: 0.0,  altKm: 0.05 },
-      { t: 30, downrangeKm: 2.2,  altKm: 5.2  },
-      { t: 90, downrangeKm: 34.0, altKm: 42.0 }
-    ];
-
-    let activePad = PADS["SLC-40"];
-    let activeCorridor = CORRIDORS.NE;
-    let liftoffDate = null;
-    let soundDelaySec = null;
-
-    let userLat = null, userLon = null;
-    let targetAzimuth = null;
-    let currentHeading = null;
-    let cameraStream = null;
-    let isCamRunning = true;
-    let isDirty = true;
-
-    function calculateBearing(lat1, lon1, lat2, lon2) {
-      const φ1 = lat1 * 0.0174532925, φ2 = lat2 * 0.0174532925;
-      const Δλ = (lon2 - lon1) * 0.0174532925;
-      const y = Math.sin(Δλ) * Math.cos(φ2);
-      const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
-      return (Math.atan2(y, x) * 57.2957795 + 360) % 360;
-    }
-
-    function calculateDistanceKm(lat1, lon1, lat2, lon2) {
-      const dLat = (lat2 - lat1) * 0.0174532925;
-      const dLon = (lon2 - lon1) * 0.0174532925;
-      const a = Math.sin(dLat * 0.5) ** 2 +
-                Math.cos(lat1 * 0.0174532925) * Math.cos(lat2 * 0.0174532925) *
-                (Math.sin(dLon * 0.5) ** 2);
-      return 12742 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    }
-
-    function pointAlongBearingKm(lat1, lon1, bearingDeg, distKm) {
-      const R = 6371;
-      const δ = distKm / R;
-      const θ = bearingDeg * 0.0174532925;
-      const φ1 = lat1 * 0.0174532925;
-      const λ1 = lon1 * 0.0174532925;
-
-      const φ2 = Math.asin(
-        Math.sin(φ1) * Math.cos(δ) + Math.cos(φ1) * Math.sin(δ) * Math.cos(θ)
-      );
-      const λ2 = λ1 + Math.atan2(
-        Math.sin(θ) * Math.sin(δ) * Math.cos(φ1),
-        Math.cos(δ) - Math.sin(φ1) * Math.sin(φ2)
-      );
-
-      return {
-        lat: φ2 * 57.2957795,
-        lon: ((λ2 * 57.2957795 + 540) % 360) - 180
-      };
-    }
-
-    function getArcPoints(lat, lon, flightAzimuth) {
-      return WAYPOINTS.map(wp => {
-        const pt = pointAlongBearingKm(activePad.lat, activePad.lon, flightAzimuth, wp.downrangeKm);
-        const az = calculateBearing(lat, lon, pt.lat, pt.lon);
-        const horizKm = calculateDistanceKm(lat, lon, pt.lat, pt.lon);
-        const curvateDropKm = (horizKm * horizKm) / (2 * 6371);
-        const relAltKm = wp.altKm - curvateDropKm;
-        const elevDeg = Math.atan2(relAltKm, Math.max(0.1, horizKm)) * 57.2957795;
-        return { t: wp.t, az, elevDeg };
-      });
-    }
-
-    function wrap180(deg) {
-      let d = deg;
-      while (d < -180) d += 360;
-      while (d > 180) d -= 360;
-      return d;
-    }
-
-    function formatSignedSeconds(totalSec) {
-      const sign = totalSec < 0 ? "-" : "+";
-      const absSec = Math.abs(Math.round(totalSec));
-      const mins = Math.floor(absSec / 60);
-      const secs = absSec % 60;
-      return `${sign}${mins}m ${String(secs).padStart(2, "0")}s`;
-    }
-
-    function formatClockTime(dateObj) {
-      return dateObj.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    }
-
-    document.getElementById('btn-start').addEventListener('click', async () => {
-      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        try {
-          const res = await DeviceOrientationEvent.requestPermission();
-          if (res === 'granted') {
-            window.addEventListener('deviceorientation', onOrientation, { passive: true });
-            setCompassBadge("LIVE", false);
-          } else {
-            setCompassBadge("DENIED", true);
-          }
-        } catch (e) {
-          setCompassBadge("ERROR", true);
-        }
-      } else {
-        window.addEventListener('deviceorientation', onOrientation, { passive: true });
-        setCompassBadge("LIVE", false);
-      }
-
-      document.getElementById('start-screen').style.display = 'none';
-
-      fetchPosition();
-      setInterval(fetchPosition, 30000);
-      setInterval(updateClockReadouts, 1000);
-
-      startCamera();
-      requestAnimationFrame(renderLoop);
-    });
-
-    document.getElementById('pad-select').addEventListener('change', (e) => {
-      activePad = PADS[e.target.value] || PADS["SLC-40"];
-      updateStaticGeometry();
-    });
-
-    document.getElementById('corridor-select').addEventListener('change', (e) => {
-      activeCorridor = CORRIDORS[e.target.value] || CORRIDORS.NE;
-      isDirty = true;
-    });
-
-    document.getElementById('t0-time-input').addEventListener('change', (e) => {
-      const val = e.target.value;
-      if (!val) {
-        liftoffDate = null;
-        updateClockReadouts();
-        return;
-      }
-      const parts = val.split(":").map(Number);
-      const now = new Date();
-      const target = new Date(now);
-      target.setHours(parts[0] || 0, parts[1] || 0, parts[2] || 0, 0);
-      if (target.getTime() < now.getTime() - 3600000) {
-        target.setDate(target.getDate() + 1);
-      }
-      liftoffDate = target;
-      updateClockReadouts();
-    });
-
-    document.getElementById('btn-set-t0').addEventListener('click', () => {
-      const target = new Date(Date.now() + 5 * 60 * 1000);
-      liftoffDate = target;
-      const hh = String(target.getHours()).padStart(2, "0");
-      const mm = String(target.getMinutes()).padStart(2, "0");
-      const ss = String(target.getSeconds()).padStart(2, "0");
-      document.getElementById('t0-time-input').value = `${hh}:${mm}:${ss}`;
-      updateClockReadouts();
-    });
-
-    function setCompassBadge(txt, warn) {
-      const el = document.getElementById('compass-badge');
-      el.innerText = txt;
-      el.className = warn ? "badge badge-warn" : "badge badge-live";
-    }
-
-    function fetchPosition() {
-      if (!navigator.geolocation) return;
-      navigator.geolocation.getCurrentPosition(pos => {
-        userLat = pos.coords.latitude;
-        userLon = pos.coords.longitude;
-        updateStaticGeometry();
-      }, null, { enableHighAccuracy: true, timeout: 5000, maximumAge: 30000 });
-    }
-
-    async function startCamera() {
-      try {
-        cameraStream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: "environment" },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            frameRate: { max: 30 }
-          },
-          audio: false
-        });
-        document.getElementById('viewfinder').srcObject = cameraStream;
-      } catch (err) {
-        console.warn("Camera fallback - HUD-only mode active.");
-      }
-    }
-
-    document.getElementById('btn-toggle-cam').addEventListener('click', () => {
-      if (!cameraStream) return;
-      const track = cameraStream.getVideoTracks()[0];
-      if (track) {
-        isCamRunning = !isCamRunning;
-        track.enabled = isCamRunning;
-        document.getElementById('btn-toggle-cam').innerText = isCamRunning ? "Pause Cam" : "Start Cam";
-      }
-    });
-
-    function updateStaticGeometry() {
-      if (userLat === null) return;
-      targetAzimuth = calculateBearing(userLat, userLon, activePad.lat, activePad.lon);
-      const distKm = calculateDistanceKm(userLat, userLon, activePad.lat, activePad.lon);
-      const distMi = (distKm * 0.621371).toFixed(1);
-
-      document.getElementById('target-bearing').innerText = `${Math.round(targetAzimuth)} deg`;
-      document.getElementById('pad-dist').innerText = `${distMi} mi`;
-
-      soundDelaySec = Math.round((distKm * 1000) / 343);
-      const min = Math.floor(soundDelaySec / 60);
-      const sec = soundDelaySec % 60;
-      document.getElementById('sound-arrival-timer').innerText = `+${min}m ${String(sec).padStart(2, "0")}s`;
-      updateClockReadouts();
-      isDirty = true;
-    }
-
-    function updateClockReadouts() {
-      if (!liftoffDate) {
-        document.getElementById('liftoff-clock').innerText = "MANUAL";
-        document.getElementById('liftoff-target-str').innerText = "Tap +5m or pick T-0";
+        document.getElementById('liftoff-target-str').innerText = "Set T-0 or use +5m";
         if (soundDelaySec !== null) {
           document.getElementById('rumble-clock-str').innerText = `Transit: ~${soundDelaySec}s after T-0`;
         }
