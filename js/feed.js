@@ -36,30 +36,51 @@ function save(feed) {
 }
 
 // Returns { feed, via: "worker" | "direct" | "cache" | null, error }
+const DIRECT_MIN_GAP_MS = 10 * 60 * 1000; // stay well under LL2's 15 calls/hour per phone
+
+async function loadDirect(errors) {
+  const last = Number(localStorage.getItem("lb_direct_at") || 0);
+  if (Date.now() - last < DIRECT_MIN_GAP_MS) {
+    const cached = cachedFeed();
+    if (cached?.source === "ll2-direct") return cached; // we fetched fresh data recently
+  }
+  try {
+    localStorage.setItem("lb_direct_at", String(Date.now()));
+    const raw = await getJson(LL2_DIRECT, 12000);
+    if (Array.isArray(raw?.results) && raw.results.length) return buildFeed(raw.results, "ll2-direct");
+  } catch (e) {
+    errors.push(`direct: ${e.message}`);
+  }
+  return null;
+}
+
 export async function loadFeed() {
   const errors = [];
+  let workerFeed = null;
   try {
     const feed = await getJson(FEED_URL, 8000);
-    if (valid(feed) && feed.launches.length) {
-      save(feed);
-      return { feed, via: "worker" };
-    }
-    errors.push("worker: old or empty feed");
+    if (valid(feed) && feed.launches.length) workerFeed = feed;
+    else errors.push("worker: old or empty feed");
   } catch (e) {
     errors.push(`worker: ${e.message}`);
   }
 
-  try {
-    const raw = await getJson(LL2_DIRECT, 12000);
-    if (Array.isArray(raw?.results) && raw.results.length) {
-      const feed = buildFeed(raw.results, "ll2-direct");
-      save(feed);
-      return { feed, via: "direct" };
-    }
-  } catch (e) {
-    errors.push(`direct: ${e.message}`);
+  // Worker has fresh production data: use it.
+  if (workerFeed && workerFeed.source === "ll2" && !workerFeed.stale) {
+    save(workerFeed);
+    return { feed: workerFeed, via: "worker" };
   }
 
+  // Worker is down, stale, or only has the lagging dev mirror: get fresh data from this phone.
+  const direct = await loadDirect(errors);
+  if (direct) {
+    save(direct);
+    return { feed: direct, via: "direct" };
+  }
+  if (workerFeed) {
+    save(workerFeed);
+    return { feed: workerFeed, via: "worker" };
+  }
   const cached = cachedFeed();
   return { feed: cached, via: cached ? "cache" : null, error: errors.join("; ") };
 }
