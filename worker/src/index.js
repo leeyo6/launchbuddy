@@ -66,7 +66,14 @@ async function fetchLL2(env) {
     try {
       const results = [];
       for (let page = 0; page < PAGES; page++) {
-        const res = await fetch(`${base}${path}&offset=${page * LIMIT}`, { headers, cf: { cacheTtl: 0 } });
+        const url = `${base}${path}&offset=${page * LIMIT}`;
+        let res = await fetch(url, { headers, cf: { cacheTtl: 0 } });
+        if ((res.status === 401 || res.status === 403) && headers.Authorization) {
+          // A bad or inactive key shouldn't make things worse than having no key.
+          errors.push(`${source}: API key rejected (HTTP ${res.status})`);
+          delete headers.Authorization;
+          res = await fetch(url, { headers, cf: { cacheTtl: 0 } });
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (!Array.isArray(data?.results)) throw new Error("bad body");
