@@ -402,34 +402,46 @@
       }
     }
 
-    document.getElementById('btn-start').addEventListener('click', async () => {
+   window.addEventListener("error", (ev) => {
+      const status = document.getElementById("sightline-status");
+      if (status) {
+        status.innerText = `ERR: ${ev.message || "Script error"}`;
+        status.style.color = "#ff5252";
+      }
+    });
+    
+    document.getElementById('btn-start').addEventListener('click', () => {
+      document.getElementById('start-screen').style.display = 'none';
+      setCompassBadge("STARTING", true);
+    
       if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        try {
-          const res = await DeviceOrientationEvent.requestPermission();
-          if (res === 'granted') {
-            window.addEventListener('deviceorientation', onOrientation, { passive: true });
-            setCompassBadge("LIVE", false);
-          } else {
-            setCompassBadge("DENIED", true);
-          }
-        } catch (e) {
-          setCompassBadge("ERROR", true);
-        }
-      } else {
+        DeviceOrientationEvent.requestPermission()
+          .then(res => {
+            if (res === 'granted') {
+              window.addEventListener('deviceorientation', onOrientation, { passive: true });
+              setCompassBadge("LIVE", false);
+            } else {
+              setCompassBadge("DENIED", true);
+            }
+          })
+          .catch(() => {
+            setCompassBadge("NO SENSOR", true);
+          });
+      } else if (typeof DeviceOrientationEvent !== 'undefined') {
         window.addEventListener('deviceorientation', onOrientation, { passive: true });
         setCompassBadge("LIVE", false);
+      } else {
+        setCompassBadge("NO SENSOR", true);
       }
-
-      document.getElementById('start-screen').style.display = 'none';
-
+    
       loadCachedFeed();
       syncLaunchFeed(false);
-
+    
       fetchPosition();
       setInterval(fetchPosition, 30000);
       setInterval(updateClockReadouts, 1000);
       setInterval(() => syncLaunchFeed(false), 300000);
-
+    
       startCamera();
       requestAnimationFrame(renderLoop);
     });
