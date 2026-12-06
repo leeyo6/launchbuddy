@@ -1,0 +1,144 @@
+{
+  "_about": "Hand-picked public launch viewing spots. Coordinates checked against OpenStreetMap (Dec 2026). Access rules change: closures for specific launches are common, so always check before going.",
+  "spots": [
+    {
+      "id": "space-view-park", "region": "space-coast", "name": "Space View Park",
+      "area": "Titusville", "lat": 28.61434, "lon": -80.80660, "cost": "free",
+      "notes": "Riverfront park facing the KSC pads across the Indian River, with space memorials. Very popular, so arrive early.",
+      "tags": ["family", "restrooms nearby", "classic view of 39A"]
+    },
+    {
+      "id": "sand-point-park", "region": "space-coast", "name": "Sand Point Park",
+      "area": "Titusville", "lat": 28.61857, "lon": -80.80496, "cost": "free",
+      "notes": "Large waterfront park next to Space View Park, with more room to spread out and easier parking.",
+      "tags": ["family", "parking"]
+    },
+    {
+      "id": "parrish-park", "region": "space-coast", "name": "Parrish Park (Max Brewer Causeway)",
+      "area": "Titusville", "lat": 28.62416, "lon": -80.79449, "cost": "free",
+      "notes": "On the causeway by the Max Brewer Bridge, with an open water view toward LC-39A/B. Parking fills hours before big launches.",
+      "tags": ["closest free view of 39A"]
+    },
+    {
+      "id": "playalinda", "region": "space-coast", "name": "Playalinda Beach",
+      "area": "Canaveral National Seashore", "lat": 28.67732, "lon": -80.64721, "cost": "paid",
+      "notes": "National Seashore entry fee. The closest public beach to LC-39A/B, but it is often closed for launches from those pads. Check the Seashore's alerts first.",
+      "tags": ["closest public spot", "often closed on launch day"]
+    },
+    {
+      "id": "ksc-visitor-complex", "region": "space-coast", "name": "Kennedy Space Center Visitor Complex",
+      "area": "Merritt Island", "lat": 28.52427, "lon": -80.68185, "cost": "ticketed",
+      "notes": "Admission required. Launch viewing packages for many launches are sold separately and sell out.",
+      "tags": ["ticketed", "commentary", "family"]
+    },
+    {
+      "id": "jetty-park", "region": "space-coast", "name": "Jetty Park",
+      "area": "Port Canaveral", "lat": 28.40657, "lon": -80.59401, "cost": "paid",
+      "notes": "Beach and pier at the mouth of Port Canaveral with a view north up the Cape toward SLC-40/41. Parking fee.",
+      "tags": ["beach", "pier", "good for SLC-40/41"]
+    },
+    {
+      "id": "cherie-down-park", "region": "space-coast", "name": "Cherie Down Park",
+      "area": "Cape Canaveral", "lat": 28.39213, "lon": -80.59698, "cost": "free",
+      "notes": "Small beach park with a clear northward shoreline view toward the Cape pads. Limited parking.",
+      "tags": ["beach"]
+    },
+    {
+      "id": "cocoa-beach-pier", "region": "space-coast", "name": "Cocoa Beach Pier",
+      "area": "Cocoa Beach", "lat": 28.36775, "lon": -80.60179, "cost": "paid",
+      "notes": "Look north up the coast. Good for southbound and northeast launches, with food and restrooms on site.",
+      "tags": ["food", "restrooms", "beach"]
+    },
+    {
+      "id": "lori-wilson-park", "region": "space-coast", "name": "Lori Wilson Park",
+      "area": "Cocoa Beach", "lat": 28.33658, "lon": -80.60851, "cost": "free",
+      "notes": "Beach park with free parking, a bit farther south with a wide shoreline view.",
+      "tags": ["beach", "free parking"]
+    },
+    {
+      "id": "kelly-park", "region": "space-coast", "name": "Kelly Park",
+      "area": "Merritt Island", "lat": 28.39965, "lon": -80.66530, "cost": "free",
+      "notes": "Banana River park west of Port Canaveral, a quieter option with a view across the river.",
+      "tags": ["quiet"]
+    },
+
+    {
+      "id": "lompoc-airport", "region": "vandenberg", "name": "Lompoc Airport",
+      "area": "Lompoc", "lat": 34.66583, "lon": -120.46700, "cost": "free",
+      "notes": "A long-time local viewing area on the north side of Lompoc. Coastal fog often hides launches, so night launches are best.",
+      "tags": ["local favorite"]
+    },
+    {
+      "id": "river-park-lompoc", "region": "vandenberg", "name": "River Park",
+      "area": "Lompoc", "lat": 34.65265, "lon": -120.43540, "cost": "free",
+      "notes": "Park on the east side of Lompoc with room to spread out. The base's ridges block the pad, so you'll see the rocket once it clears them.",
+      "tags": ["family", "parking"]
+    },
+    {
+      "id": "harris-grade", "region": "vandenberg", "name": "Harris Grade Road",
+      "area": "North of Lompoc", "lat": 34.73053, "lon": -120.43460, "cost": "free",
+      "notes": "Hillside road above the Lompoc valley with an elevated view west. Roadside pull-offs only, so park safely and stay off the road.",
+      "tags": ["elevated"]
+    },
+    {
+      "id": "stearns-wharf", "region": "vandenberg", "name": "Stearns Wharf",
+      "area": "Santa Barbara (≈55 mi)", "lat": 34.40995, "lon": -119.68580, "cost": "free",
+      "notes": "Far away, but launches just after sunset or before sunrise put on a huge glowing plume show across Southern California.",
+      "tags": ["twilight shows", "food"]
+    },
+    {
+      "id": "pismo-pier", "region": "vandenberg", "name": "Pismo Beach Pier",
+      "area": "Pismo Beach (≈35 mi)", "lat": 35.13831, "lon": -120.64460, "cost": "free",
+      "notes": "Look south down the coast. Good for twilight launches.",
+      "tags": ["twilight shows", "beach"]
+    },
+
+    {
+      "id": "isla-blanca", "region": "starbase", "name": "Isla Blanca Park",
+      "area": "South Padre Island", "lat": 26.07139, "lon": -97.15869, "cost": "paid",
+      "notes": "The southern tip of South Padre Island, about 5–6 miles across the water from Starbase. The most popular Starship viewing spot, with a park entry fee. Boca Chica Beach and Hwy 4 close for launches.",
+      "tags": ["most popular", "beach"]
+    },
+    {
+      "id": "port-isabel-lighthouse", "region": "starbase", "name": "Port Isabel Lighthouse",
+      "area": "Port Isabel", "lat": 26.07776, "lon": -97.20753, "cost": "free",
+      "notes": "Elevated waterfront area across the Laguna Madre. The grounds are free to view from; there's a small fee to climb the lighthouse.",
+      "tags": ["town", "food nearby"]
+    },
+
+    {
+      "id": "wallops-visitor-center", "region": "wallops", "name": "NASA Wallops Visitor Center",
+      "area": "Wallops Island", "lat": 37.93843, "lon": -75.45752, "cost": "free",
+      "notes": "Official viewing site for many launches. Check NASA Wallops' launch page for opening hours on launch day.",
+      "tags": ["official", "family"]
+    },
+    {
+      "id": "chincoteague", "region": "wallops", "name": "Chincoteague waterfront",
+      "area": "Chincoteague", "lat": 37.93317, "lon": -75.37881, "cost": "free",
+      "notes": "The town waterfront looks south toward the Wallops Island pads, with food and lodging nearby.",
+      "tags": ["town", "food"]
+    },
+    {
+      "id": "assateague-lighthouse", "region": "wallops", "name": "Assateague Lighthouse area",
+      "area": "Assateague Island", "lat": 37.91117, "lon": -75.35602, "cost": "paid",
+      "notes": "Chincoteague National Wildlife Refuge (entry fee) with views southwest to the pads.",
+      "tags": ["nature"]
+    }
+  ],
+  "cities": [
+    { "name": "Orlando, FL", "lat": 28.5384, "lon": -81.3789 },
+    { "name": "Titusville, FL", "lat": 28.6122, "lon": -80.8076 },
+    { "name": "Cocoa Beach, FL", "lat": 28.3200, "lon": -80.6076 },
+    { "name": "Melbourne, FL", "lat": 28.0836, "lon": -80.6081 },
+    { "name": "Daytona Beach, FL", "lat": 29.2108, "lon": -81.0228 },
+    { "name": "Tampa, FL", "lat": 27.9506, "lon": -82.4572 },
+    { "name": "Miami, FL", "lat": 25.7617, "lon": -80.1918 },
+    { "name": "Lompoc, CA", "lat": 34.6391, "lon": -120.4579 },
+    { "name": "Santa Barbara, CA", "lat": 34.4208, "lon": -119.6982 },
+    { "name": "Los Angeles, CA", "lat": 34.0522, "lon": -118.2437 },
+    { "name": "South Padre Island, TX", "lat": 26.1118, "lon": -97.1681 },
+    { "name": "Brownsville, TX", "lat": 25.9017, "lon": -97.4975 },
+    { "name": "Chincoteague, VA", "lat": 37.9332, "lon": -75.3788 },
+    { "name": "Washington, DC", "lat": 38.9072, "lon": -77.0369 }
+  ]
+}
