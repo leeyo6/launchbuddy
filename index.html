@@ -33,6 +33,37 @@
     .badge-live { background: #00e676; color: #000; }
     .badge-warn { background: #ffb300; color: #000; }
 
+    /* Flight Path Track Bar */
+    #path-track {
+      position: relative;
+      height: 34px;
+      margin-top: 8px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(144, 202, 249, 0.35);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    #path-center-tick {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: rgba(255, 255, 255, 0.35);
+      transform: translateX(-0.5px);
+    }
+    .path-dot {
+      position: absolute;
+      top: 50%;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+    }
+    .path-dot-start { background: #00e676; }
+    .path-dot-mid { background: #90caf9; width: 7px; height: 7px; }
+    .path-dot-end { background: #ffeb3b; border: 1px solid #000; }
+
     #reticle-wrap {
       position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       display: flex; flex-direction: column; align-items: center; pointer-events: none;
@@ -54,7 +85,7 @@
     }
     #flight-trend {
       margin-top: 4px; font-size: 11px; color: #90caf9; font-weight: 600;
-      background: rgba(0,0,0,0.7); padding: 2px 8px; border-radius: 10px;
+      background: rgba(0,0,0,0.75); padding: 3px 8px; border-radius: 10px; text-align: center;
     }
 
     .timer-val { font-size: 22px; font-weight: 800; color: #00e676; font-family: monospace; }
@@ -116,6 +147,14 @@
       <div class="row">
         <span>Distance:</span>
         <span class="val" id="pad-dist">-- mi</span>
+      </div>
+
+      <!-- Visual flight arc strip: green = liftoff, blue = mid ascent, yellow = T+90s -->
+      <div id="path-track" title="Flight path across view (Green=Liftoff, Yellow=T+90s)">
+        <div id="path-center-tick"></div>
+        <div id="dot-0" class="path-dot path-dot-start" style="left: 50%; display: none;"></div>
+        <div id="dot-30" class="path-dot path-dot-mid" style="left: 50%; display: none;"></div>
+        <div id="dot-90" class="path-dot path-dot-end" style="left: 50%; display: none;"></div>
       </div>
     </div>
 
@@ -205,6 +244,13 @@
         const az = calculateBearing(lat, lon, pt.lat, pt.lon);
         return { t: wp.t, az, altKm: wp.altKm };
       });
+    }
+
+    function wrap180(deg) {
+      let d = deg;
+      while (d < -180) d += 360;
+      while (d > 180) d -= 360;
+      return d;
     }
 
     document.getElementById('btn-start').addEventListener('click', async () => {
@@ -306,44 +352,71 @@
       }
     }
 
+    function updateFlightPathUI() {
+      if (userLat === null) return;
+
+      const arc = getArcAzimuths(userLat, userLon, activeCorridor.azimuth);
+      const liftoffAz = Math.round(arc[0].az);
+      const t90Az = Math.round(arc[arc.length - 1].az);
+      const delta = wrap180(t90Az - liftoffAz);
+
+      const trendDir = delta > 3 ? "drifts RIGHT ⮞" : delta < -3 ? "⮜ drifts LEFT" : "climbs STRAIGHT ⮝";
+      document.getElementById('flight-trend').innerText =
+        `Liftoff ${liftoffAz}° → T+90s ${t90Az}° (${trendDir})`;
+
+      // Map relative azimuths onto the top path bar (±30° span around reference heading)
+      const refHeading = currentHeading !== null ? currentHeading : targetAzimuth;
+      if (refHeading === null) return;
+
+      const spanDeg = 30;
+      const byT = {};
+      arc.forEach(pt => { byT[pt.t] = pt.az; });
+
+      const setDot = (id, azVal) => {
+        const el = document.getElementById(id);
+        if (!el || azVal === undefined) return;
+        const rel = wrap180(azVal - refHeading);
+        const clamped = Math.max(-spanDeg, Math.min(spanDeg, rel));
+        const pct = 50 + (clamped / spanDeg) * 45;
+        el.style.left = `${pct}%`;
+        el.style.display = 'block';
+      };
+
+      setDot('dot-0', byT[0]);
+      setDot('dot-30', byT[30]);
+      setDot('dot-90', byT[90]);
+    }
+
     function renderLoop() {
-      if (isDirty && currentHeading !== null) {
-        document.getElementById('current-heading').innerText = `${Math.round(currentHeading)}°`;
-
-        if (targetAzimuth !== null) {
-          let diff = targetAzimuth - currentHeading;
-          while (diff < -180) diff += 360;
-          while (diff > 180) diff -= 360;
-
-          const ch = document.getElementById('crosshair');
-          const arrow = document.getElementById('guidance-arrow');
-          const status = document.getElementById('sightline-status');
-
-          if (Math.abs(diff) < 5) {
-            ch.className = "locked";
-            arrow.style.display = "none";
-            status.innerText = "ALIGNED ON PAD";
-            status.style.color = "#00e676";
-          } else {
-            ch.className = "";
-            arrow.style.display = "block";
-            status.innerText = `${Math.abs(Math.round(diff))}° OFF`;
-            status.style.color = "#fff";
-            arrow.innerText = diff > 0 ? "TURN RIGHT ⮞" : "⮜ TURN LEFT";
-          }
+      if (isDirty) {
+        if (userLat !== null) {
+          updateFlightPathUI();
         }
 
-        if (userLat !== null) {
-          const arc = getArcAzimuths(userLat, userLon, activeCorridor.azimuth);
-          const liftoffAz = Math.round(arc[0].az);
-          const t90Az = Math.round(arc[arc.length - 1].az);
-          let delta = t90Az - liftoffAz;
-          while (delta < -180) delta += 360;
-          while (delta > 180) delta -= 360;
+        if (currentHeading !== null) {
+          document.getElementById('current-heading').innerText = `${Math.round(currentHeading)}°`;
 
-          const trendDir = delta > 3 ? "drifts RIGHT ⮞" : delta < -3 ? "⮜ drifts LEFT" : "climbs STRAIGHT ⮝";
-          document.getElementById('flight-trend').innerText =
-            `Liftoff ${liftoffAz}° → T+90s ${t90Az}° (${trendDir})`;
+          if (targetAzimuth !== null) {
+            const diff = wrap180(targetAzimuth - currentHeading);
+            const ch = document.getElementById('crosshair');
+            const arrow = document.getElementById('guidance-arrow');
+            const status = document.getElementById('sightline-status');
+
+            if (Math.abs(diff) < 5) {
+              ch.className = "locked";
+              arrow.style.display = "none";
+              status.innerText = "ALIGNED ON PAD";
+              status.style.color = "#00e676";
+            } else {
+              ch.className = "";
+              arrow.style.display = "block";
+              status.innerText = `${Math.abs(Math.round(diff))}° OFF`;
+              status.style.color = "#fff";
+              arrow.innerText = diff > 0 ? "TURN RIGHT ⮞" : "⮜ TURN LEFT";
+            }
+          }
+        } else if (targetAzimuth !== null) {
+          document.getElementById('sightline-status').innerText = "COMPASS UNAVAILABLE — CHECK PATH ABOVE";
         }
 
         isDirty = false;
