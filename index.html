@@ -5,342 +5,350 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Space Coast Launch Sightline Spotter</title>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
     body, html { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace; color: #fff; }
 
     #viewfinder {
-      position: absolute; width: 100%; height: 100%; object-fit: cover; z-index: 1;
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1;
     }
 
     #hud {
       position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 2;
       display: flex; flex-direction: column; justify-content: space-between;
-      padding: 18px; pointer-events: none;
+      padding: 16px; pointer-events: none;
     }
 
-    .telemetry-card {
-      background: rgba(10, 15, 25, 0.82);
-      border: 1px solid rgba(255, 255, 255, 0.2);
-      backdrop-filter: blur(8px);
-      border-radius: 12px;
-      padding: 12px 14px;
+    .card {
+      background: rgba(12, 16, 24, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 10px;
+      padding: 10px 14px;
       pointer-events: auto;
     }
-    .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+
+    .row { display: flex; justify-content: space-between; margin-top: 4px; font-size: 13px; color: #aaa; }
+    .val { color: #fff; font-weight: 700; font-family: monospace; }
+
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; text-transform: uppercase; }
     .badge-live { background: #00e676; color: #000; }
     .badge-warn { background: #ffb300; color: #000; }
 
-    .data-row { display: flex; justify-content: space-between; margin-top: 6px; font-size: 13px; color: #bbb; }
-    .data-val { color: #fff; font-weight: 600; font-family: monospace; }
-
-    .action-row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-    .btn-sm {
-      background: rgba(255,255,255,0.15); color: #fff; border: 1px solid rgba(255,255,255,0.25);
-      border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
-    }
-
-    #manual-heading-box {
-      display: none; margin-top: 10px; padding-top: 8px;
-      border-top: 1px solid rgba(255,255,255,0.15); font-size: 12px; color: #ddd;
-    }
-    #manual-heading-slider { width: 100%; margin-top: 6px; }
-
-    #reticle-container {
+    #reticle-wrap {
       position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
       display: flex; flex-direction: column; align-items: center; pointer-events: none;
     }
     #crosshair {
-      width: 84px; height: 84px; border-radius: 50%;
-      border: 2px dashed rgba(255, 255, 255, 0.45);
+      width: 76px; height: 76px; border-radius: 50%;
+      border: 2px dashed rgba(255, 255, 255, 0.5);
       display: flex; align-items: center; justify-content: center;
-      transition: all 0.15s ease;
     }
     #crosshair.locked {
       border: 3px solid #00e676;
-      box-shadow: 0 0 22px #00e676;
     }
     #guidance-arrow {
-      font-size: 28px; font-weight: 900; color: #ffeb3b; margin-bottom: 8px;
-      display: none; text-shadow: 0 0 10px rgba(0,0,0,0.9);
+      font-size: 24px; font-weight: 900; color: #ffeb3b; margin-bottom: 6px; display: none;
     }
     #sightline-status {
-      margin-top: 8px; font-size: 12px; font-weight: 700;
-      background: rgba(0,0,0,0.68); padding: 5px 11px; border-radius: 20px;
+      margin-top: 6px; font-size: 11px; font-weight: 700;
+      background: #000; padding: 3px 8px; border-radius: 12px;
+    }
+    #flight-trend {
+      margin-top: 4px; font-size: 11px; color: #90caf9; font-weight: 600;
+      background: rgba(0,0,0,0.7); padding: 2px 8px; border-radius: 10px;
     }
 
-    .timer-card {
-      background: rgba(10, 15, 25, 0.86);
-      border: 1px solid rgba(0, 230, 118, 0.35);
-      border-radius: 12px; padding: 14px 16px; text-align: center;
-      pointer-events: auto;
-    }
-    .countdown-display { font-size: 26px; font-weight: 800; color: #00e676; font-family: monospace; }
+    .timer-val { font-size: 22px; font-weight: 800; color: #00e676; font-family: monospace; }
 
     #start-screen {
       position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10;
       background: #0b0f19; display: flex; flex-direction: column;
-      justify-content: center; align-items: center; padding: 30px; text-align: center;
+      justify-content: center; align-items: center; padding: 24px; text-align: center;
     }
-    .btn-primary {
-      background: #00e676; color: #000; font-size: 17px; font-weight: 700;
-      padding: 16px 28px; border-radius: 30px; border: none; cursor: pointer;
-      margin-top: 24px; box-shadow: 0 4px 15px rgba(0, 230, 118, 0.4);
+    .btn-start {
+      background: #00e676; color: #000; font-size: 16px; font-weight: 800;
+      padding: 14px 28px; border-radius: 24px; border: none; cursor: pointer; margin-top: 20px;
+    }
+    .btn-cam-toggle {
+      background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2);
+      color: #fff; font-size: 11px; padding: 4px 8px; border-radius: 6px; cursor: pointer;
+    }
+    .corridor-select {
+      background: #1a2233; color: #fff; border: 1px solid rgba(255,255,255,0.25);
+      border-radius: 6px; font-size: 11px; padding: 2px 6px;
     }
   </style>
 </head>
 <body>
 
   <div id="start-screen">
-    <h2 style="font-size: 24px; margin-bottom: 10px;">Space Coast Spotter</h2>
-    <p style="color: #8892b0; font-size: 14px; max-width: 320px; line-height: 1.5;">
-      Open in <b>Safari</b> on iPhone. Tap below to calibrate compass and target pad sightlines.
+    <h2 style="font-size: 22px; margin-bottom: 8px;">Space Coast Spotter</h2>
+    <p style="color: #8892b0; font-size: 13px; max-width: 280px; line-height: 1.4;">
+      Low-power launch sightline HUD with post-liftoff trajectory guidance.
     </p>
-    <button class="btn-primary" id="btn-start">ACTIVATE SPOTTER</button>
+    <button class="btn-start" id="btn-start">ACTIVATE SPOTTER</button>
   </div>
 
   <video id="viewfinder" autoplay playsinline muted></video>
 
   <div id="hud">
-    <div class="telemetry-card">
-      <div class="top-bar">
-        <span class="badge badge-warn" id="compass-badge">COMPASS PENDING</span>
-        <span id="target-pad-name" style="font-weight:700; font-size:13px;">SLC-40 (SpaceX)</span>
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 6px;">
+        <span class="badge badge-warn" id="compass-badge">STANDBY</span>
+        <select id="corridor-select" class="corridor-select">
+          <option value="NE">Corridor: NE (43° Starlink)</option>
+          <option value="SE">Corridor: SE (120° GTO)</option>
+          <option value="S">Corridor: S (160° Polar)</option>
+        </select>
+        <button class="btn-cam-toggle" id="btn-toggle-cam">Pause Cam</button>
       </div>
-      <div class="data-row">
-        <span>Target Bearing:</span>
-        <span class="data-val" id="target-bearing">--°</span>
+      <div class="row">
+        <span>Target Pad:</span>
+        <span class="val" id="target-pad-name">SLC-40</span>
       </div>
-      <div class="data-row">
-        <span>Current Phone Heading:</span>
-        <span class="data-val" id="current-heading">--°</span>
+      <div class="row">
+        <span>Pad Bearing:</span>
+        <span class="val" id="target-bearing">--°</span>
       </div>
-      <div class="data-row">
-        <span>Distance to Pad:</span>
-        <span class="data-val" id="pad-dist">-- miles</span>
+      <div class="row">
+        <span>Phone Heading:</span>
+        <span class="val" id="current-heading">--°</span>
       </div>
-
-      <div class="action-row">
-        <button class="btn-sm" id="btn-unlock-compass">Calibrate Compass</button>
-        <button class="btn-sm" id="btn-toggle-manual">Manual Heading</button>
-      </div>
-
-      <div id="manual-heading-box">
-        <div>Manual Test Heading: <span id="manual-heading-val">0°</span></div>
-        <input type="range" id="manual-heading-slider" min="0" max="359" value="0">
+      <div class="row">
+        <span>Distance:</span>
+        <span class="val" id="pad-dist">-- mi</span>
       </div>
     </div>
 
-    <div id="reticle-container">
+    <div id="reticle-wrap">
       <div id="guidance-arrow">⮜ TURN LEFT</div>
       <div id="crosshair">
-        <div style="width: 8px; height: 8px; background: rgba(255,255,255,0.75); border-radius: 50%;"></div>
+        <div style="width: 6px; height: 6px; background: #fff; border-radius: 50%;"></div>
       </div>
-      <div id="sightline-status">POINT PHONE AT HORIZON</div>
+      <div id="sightline-status">ACQUIRING POSITION</div>
+      <div id="flight-trend">TRAJECTORY PENDING</div>
     </div>
 
-    <div class="timer-card">
-      <div style="font-size: 11px; text-transform: uppercase; color: #999; margin-bottom: 4px;">Acoustic Rumble ETA</div>
-      <div class="countdown-display" id="sound-arrival-timer">--m --s</div>
-      <div style="font-size: 12px; color: #bbb; margin-top: 4px;" id="rumble-note">GPS required for distance & delay</div>
+    <div class="card" style="text-align: center;">
+      <div style="font-size: 10px; color: #888; text-transform: uppercase;">Sound Arrival (Rumble)</div>
+      <div class="timer-val" id="sound-arrival-timer">--m --s</div>
+      <div style="font-size: 11px; color: #aaa; margin-top: 2px;" id="rumble-note">Awaiting GPS fix</div>
     </div>
   </div>
 
   <script>
-    const PADS = {
-      "SLC-40": { lat: 28.5619, lon: -80.5772, name: "SLC-40 (SpaceX)" },
-      "LC-39A": { lat: 28.6083, lon: -80.6041, name: "LC-39A (KSC)" },
-      "SLC-41": { lat: 28.5834, lon: -80.5828, name: "SLC-41 (Vulcan/Atlas)" }
+    const PAD = { lat: 28.5619, lon: -80.5772, name: "SLC-40" };
+
+    const CORRIDORS = {
+      NE: { azimuth: 43, label: "Northeast" },
+      SE: { azimuth: 120, label: "Southeast" },
+      S:  { azimuth: 160, label: "South" }
     };
 
-    const activePad = PADS["SLC-40"];
+    let activeCorridor = CORRIDORS.NE;
+
+    const WAYPOINTS = [
+      { t: 0,  downrangeKm: 0.0,  altKm: 0.05 },
+      { t: 15, downrangeKm: 0.4,  altKm: 1.4  },
+      { t: 30, downrangeKm: 2.2,  altKm: 5.2  },
+      { t: 60, downrangeKm: 12.5, altKm: 18.0 },
+      { t: 90, downrangeKm: 34.0, altKm: 42.0 }
+    ];
+
     let userLat = null, userLon = null;
     let targetAzimuth = null;
-    let distanceKm = null;
-    let manualHeading = null;
-    let orientationActive = false;
+    let currentHeading = null;
+    let cameraStream = null;
+    let isCamRunning = true;
+    let isDirty = false;
 
     function calculateBearing(lat1, lon1, lat2, lon2) {
-      const φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180;
-      const Δλ = (lon2 - lon1) * Math.PI / 180;
+      const φ1 = lat1 * 0.0174532925, φ2 = lat2 * 0.0174532925;
+      const Δλ = (lon2 - lon1) * 0.0174532925;
       const y = Math.sin(Δλ) * Math.cos(φ2);
       const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
-      return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+      return (Math.atan2(y, x) * 57.2957795 + 360) % 360;
     }
 
     function calculateDistanceKm(lat1, lon1, lat2, lon2) {
+      const dLat = (lat2 - lat1) * 0.0174532925;
+      const dLon = (lon2 - lon1) * 0.0174532925;
+      const a = Math.sin(dLat * 0.5) ** 2 +
+                Math.cos(lat1 * 0.0174532925) * Math.cos(lat2 * 0.0174532925) *
+                (Math.sin(dLon * 0.5) ** 2);
+      return 12742 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function pointAlongBearingKm(lat1, lon1, bearingDeg, distKm) {
       const R = 6371;
-      const dLat = (lat2 - lat1) * Math.PI / 180;
-      const dLon = (lon2 - lon1) * Math.PI / 180;
-      const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-                Math.sin(dLon/2) * Math.sin(dLon/2);
-      return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a)));
+      const δ = distKm / R;
+      const θ = bearingDeg * 0.0174532925;
+      const φ1 = lat1 * 0.0174532925;
+      const λ1 = lon1 * 0.0174532925;
+
+      const φ2 = Math.asin(
+        Math.sin(φ1) * Math.cos(δ) + Math.cos(φ1) * Math.sin(δ) * Math.cos(θ)
+      );
+      const λ2 = λ1 + Math.atan2(
+        Math.sin(θ) * Math.sin(δ) * Math.cos(φ1),
+        Math.cos(δ) - Math.sin(φ1) * Math.sin(φ2)
+      );
+
+      return {
+        lat: φ2 * 57.2957795,
+        lon: ((λ2 * 57.2957795 + 540) % 360) - 180
+      };
     }
 
-    function setBadge(text, isWarn = false) {
-      const b = document.getElementById('compass-badge');
-      b.innerText = text;
-      b.className = isWarn ? "badge badge-warn" : "badge badge-live";
+    function getArcAzimuths(lat, lon, flightAzimuth) {
+      return WAYPOINTS.map(wp => {
+        const pt = pointAlongBearingKm(PAD.lat, PAD.lon, flightAzimuth, wp.downrangeKm);
+        const az = calculateBearing(lat, lon, pt.lat, pt.lon);
+        return { t: wp.t, az, altKm: wp.altKm };
+      });
     }
 
-    // Direct synchronous call attached immediately to user tap
-    async function triggerOrientationPermission() {
+    document.getElementById('btn-start').addEventListener('click', async () => {
       if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
         try {
           const res = await DeviceOrientationEvent.requestPermission();
           if (res === 'granted') {
-            attachOrientation();
-            setBadge("COMPASS LIVE", false);
-            return true;
+            window.addEventListener('deviceorientation', onOrientation, { passive: true });
+            setCompassBadge("LIVE", false);
           } else {
-            setBadge("COMPASS BLOCKED", true);
-            document.getElementById('manual-heading-box').style.display = 'block';
-            return false;
+            setCompassBadge("DENIED", true);
           }
         } catch (e) {
-          setBadge("COMPASS ERROR", true);
-          document.getElementById('manual-heading-box').style.display = 'block';
-          return false;
+          setCompassBadge("ERROR", true);
         }
       } else {
-        attachOrientation();
-        setBadge("COMPASS LISTENING", false);
-        return true;
+        window.addEventListener('deviceorientation', onOrientation, { passive: true });
+        setCompassBadge("LIVE", false);
       }
-    }
 
-    function attachOrientation() {
-      if (!orientationActive) {
-        window.addEventListener('deviceorientation', handleOrientation, true);
-        orientationActive = true;
-      }
-    }
-
-    // Button: ACTIVATE SPOTTER
-    document.getElementById('btn-start').addEventListener('click', async () => {
-      // 1. MUST request motion FIRST in the exact tap event call-stack for Safari
-      await triggerOrientationPermission();
-
-      // 2. Hide start screen
       document.getElementById('start-screen').style.display = 'none';
 
-      // 3. Request GPS
-      if (navigator.geolocation) {
-        navigator.geolocation.watchPosition(
-          pos => {
-            userLat = pos.coords.latitude;
-            userLon = pos.coords.longitude;
-            updateCalculations();
-          },
-          err => {
-            document.getElementById('rumble-note').innerText = "Location needed for distance & delay";
-          },
-          { enableHighAccuracy: true }
-        );
-      }
+      fetchPosition();
+      setInterval(fetchPosition, 30000);
 
-      // 4. Request Camera
+      startCamera();
+      requestAnimationFrame(renderLoop);
+    });
+
+    document.getElementById('corridor-select').addEventListener('change', (e) => {
+      activeCorridor = CORRIDORS[e.target.value] || CORRIDORS.NE;
+      isDirty = true;
+    });
+
+    function setCompassBadge(txt, warn) {
+      const el = document.getElementById('compass-badge');
+      el.innerText = txt;
+      el.className = warn ? "badge badge-warn" : "badge badge-live";
+    }
+
+    function fetchPosition() {
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(pos => {
+        userLat = pos.coords.latitude;
+        userLon = pos.coords.longitude;
+        updateStaticGeometry();
+      }, null, { enableHighAccuracy: true, timeout: 5000, maximumAge: 30000 });
+    }
+
+    async function startCamera() {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { max: 30 }
+          },
           audio: false
         });
-        document.getElementById('viewfinder').srcObject = stream;
+        document.getElementById('viewfinder').srcObject = cameraStream;
       } catch (err) {
-        console.warn("Camera could not start:", err);
-      }
-    });
-
-    // Dedicated single-purpose button to trigger motion permission if missed
-    document.getElementById('btn-unlock-compass').addEventListener('click', async () => {
-      manualHeading = null;
-      await triggerOrientationPermission();
-    });
-
-    document.getElementById('btn-toggle-manual').addEventListener('click', () => {
-      const box = document.getElementById('manual-heading-box');
-      const isVis = box.style.display === 'block';
-      box.style.display = isVis ? 'none' : 'block';
-      if (!isVis) {
-        manualHeading = Number(document.getElementById('manual-heading-slider').value);
-        renderReticle(manualHeading);
-      }
-    });
-
-    document.getElementById('manual-heading-slider').addEventListener('input', (e) => {
-      manualHeading = Number(e.target.value);
-      document.getElementById('manual-heading-val').innerText = `${manualHeading}°`;
-      renderReticle(manualHeading);
-    });
-
-    function updateCalculations() {
-      if (userLat === null || userLon === null) return;
-
-      targetAzimuth = calculateBearing(userLat, userLon, activePad.lat, activePad.lon);
-      distanceKm = calculateDistanceKm(userLat, userLon, activePad.lat, activePad.lon);
-
-      const distanceMiles = (distanceKm * 0.621371).toFixed(1);
-      document.getElementById('target-bearing').innerText = `${targetAzimuth.toFixed(0)}°`;
-      document.getElementById('pad-dist').innerText = `${distanceMiles} miles`;
-
-      const soundDelaySec = Math.round((distanceKm * 1000) / 343);
-      const minutes = Math.floor(soundDelaySec / 60);
-      const seconds = soundDelaySec % 60;
-      document.getElementById('sound-arrival-timer').innerText = `+${minutes}m ${seconds}s`;
-      document.getElementById('rumble-note').innerText = `Rumble arrives ~${soundDelaySec}s after ignition`;
-
-      if (manualHeading !== null) {
-        renderReticle(manualHeading);
+        console.warn("Camera fallback - HUD-only mode active.");
       }
     }
 
-    function handleOrientation(event) {
-      if (manualHeading !== null) return;
-
-      let compassHeading = null;
-      if (typeof event.webkitCompassHeading === 'number' && !Number.isNaN(event.webkitCompassHeading)) {
-        compassHeading = event.webkitCompassHeading;
-      } else if (typeof event.alpha === 'number' && !Number.isNaN(event.alpha)) {
-        compassHeading = (360 - event.alpha) % 360;
+    document.getElementById('btn-toggle-cam').addEventListener('click', () => {
+      if (!cameraStream) return;
+      const track = cameraStream.getVideoTracks()[0];
+      if (track) {
+        isCamRunning = !isCamRunning;
+        track.enabled = isCamRunning;
+        document.getElementById('btn-toggle-cam').innerText = isCamRunning ? "Pause Cam" : "Start Cam";
       }
+    });
 
-      if (compassHeading !== null) {
-        setBadge("COMPASS LIVE", false);
-        renderReticle(compassHeading);
+    function updateStaticGeometry() {
+      if (userLat === null) return;
+      targetAzimuth = calculateBearing(userLat, userLon, PAD.lat, PAD.lon);
+      const distKm = calculateDistanceKm(userLat, userLon, PAD.lat, PAD.lon);
+      const distMi = (distKm * 0.621371).toFixed(1);
+
+      document.getElementById('target-bearing').innerText = `${Math.round(targetAzimuth)}°`;
+      document.getElementById('pad-dist').innerText = `${distMi} mi`;
+
+      const soundDelaySec = Math.round((distKm * 1000) / 343);
+      const min = Math.floor(soundDelaySec / 60);
+      const sec = soundDelaySec % 60;
+      document.getElementById('sound-arrival-timer').innerText = `+${min}m ${sec}s`;
+      document.getElementById('rumble-note').innerText = `Acoustic transit: ~${soundDelaySec}s`;
+      isDirty = true;
+    }
+
+    function onOrientation(e) {
+      let heading = e.webkitCompassHeading !== undefined ? e.webkitCompassHeading : (360 - e.alpha);
+      if (heading !== null && !isNaN(heading)) {
+        currentHeading = heading;
+        isDirty = true;
       }
     }
 
-    function renderReticle(heading) {
-      document.getElementById('current-heading').innerText = `${Math.round(heading)}°`;
+    function renderLoop() {
+      if (isDirty && currentHeading !== null) {
+        document.getElementById('current-heading').innerText = `${Math.round(currentHeading)}°`;
 
-      if (targetAzimuth === null) {
-        document.getElementById('sightline-status').innerText = "WAITING FOR GPS FIX";
-        return;
+        if (targetAzimuth !== null) {
+          let diff = targetAzimuth - currentHeading;
+          while (diff < -180) diff += 360;
+          while (diff > 180) diff -= 360;
+
+          const ch = document.getElementById('crosshair');
+          const arrow = document.getElementById('guidance-arrow');
+          const status = document.getElementById('sightline-status');
+
+          if (Math.abs(diff) < 5) {
+            ch.className = "locked";
+            arrow.style.display = "none";
+            status.innerText = "ALIGNED ON PAD";
+            status.style.color = "#00e676";
+          } else {
+            ch.className = "";
+            arrow.style.display = "block";
+            status.innerText = `${Math.abs(Math.round(diff))}° OFF`;
+            status.style.color = "#fff";
+            arrow.innerText = diff > 0 ? "TURN RIGHT ⮞" : "⮜ TURN LEFT";
+          }
+        }
+
+        if (userLat !== null) {
+          const arc = getArcAzimuths(userLat, userLon, activeCorridor.azimuth);
+          const liftoffAz = Math.round(arc[0].az);
+          const t90Az = Math.round(arc[arc.length - 1].az);
+          let delta = t90Az - liftoffAz;
+          while (delta < -180) delta += 360;
+          while (delta > 180) delta -= 360;
+
+          const trendDir = delta > 3 ? "drifts RIGHT ⮞" : delta < -3 ? "⮜ drifts LEFT" : "climbs STRAIGHT ⮝";
+          document.getElementById('flight-trend').innerText =
+            `Liftoff ${liftoffAz}° → T+90s ${t90Az}° (${trendDir})`;
+        }
+
+        isDirty = false;
       }
-
-      let diff = targetAzimuth - heading;
-      while (diff < -180) diff += 360;
-      while (diff > 180) diff -= 360;
-
-      const crosshair = document.getElementById('crosshair');
-      const arrow = document.getElementById('guidance-arrow');
-      const statusText = document.getElementById('sightline-status');
-
-      if (Math.abs(diff) < 6) {
-        crosshair.className = "locked";
-        arrow.style.display = "none";
-        statusText.innerText = "ALIGNED ON PAD SIGHTLINE";
-        statusText.style.background = "#00e676";
-        statusText.style.color = "#000";
-      } else {
-        crosshair.className = "";
-        arrow.style.display = "block";
-        statusText.innerText = `${Math.abs(Math.round(diff))}° OFF TARGET`;
-        statusText.style.background = "rgba(0,0,0,0.68)";
-        statusText.style.color = "#fff";
-        arrow.innerText = diff > 0 ? "TURN RIGHT ⮞" : "⮜ TURN LEFT";
-      }
+      requestAnimationFrame(renderLoop);
     }
   </script>
 </body>
