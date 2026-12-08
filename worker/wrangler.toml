@@ -3,7 +3,8 @@ main = "src/index.js"
 compatibility_date = "2025-01-01"
 workers_dev = true
 
-# Refresh from Launch Library 2 every 15 minutes (2 pages = 8 calls/hour, under the free 15/hour limit).
+# Refresh the full feed from Launch Library 2 every 15 minutes (2 pages = 8 calls/hour,
+# under the free 15/hour limit). The same tick makes sure the Monitor's 1-minute loop is running.
 [triggers]
 crons = ["*/15 * * * *"]
 
@@ -14,7 +15,25 @@ crons = ["*/15 * * * *"]
 binding = "FEED"
 id = "b4a2bc1078c04746be2e88d9568d673d"
 
+# The Monitor agent: watches launches near liftoff, verifies changes, sends push alerts,
+# and keeps Launch Pass records. Free plan compatible (SQLite-backed Durable Object).
+[[durable_objects.bindings]]
+name = "MONITOR"
+class_name = "Monitor"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Monitor"]
+
+[vars]
 # Development: adds two clearly-labelled TEST launches at Cape Canaveral
 # (one ~15 min out, repeating every 30 min; one 2+ days out). Set to "0" for real users.
-[vars]
 DEV_FAKES = "1"
+APP_URL = "https://leeyo6.github.io/launchbuddy/"
+PASS_PRICE_LABEL = "$4.99"
+
+# Secrets (npx wrangler secret put NAME). Everything works without them; each one turns a feature on.
+#   LL2_API_KEY            faster checks near liftoff (strongly recommended)
+#   VAPID_PUBLIC, VAPID_PRIVATE, VAPID_SUBJECT   push alerts   (node scripts/vapid-keys.mjs)
+#   STRIPE_SECRET, STRIPE_PRICE_ID, STRIPE_WEBHOOK_SECRET, PASS_SECRET   Launch Pass
+#   RESEND_API_KEY, MAIL_FROM   restore-by-email links
