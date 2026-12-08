@@ -60,10 +60,16 @@ export function matchRLL(l, rll) {
   const rocket = words(l.rocket)[0];
   const prov = words(l.provider)[0];
   const mission = new Set(words(l.mission || l.name));
+  // Mission numbers ("10-9", "NROL-53" → 53) must agree when both names have them:
+  // Starlink launches days apart differ only in their group numbers.
+  const nums = x => new Set((String(x || "").match(/\d+(?:-\d+)?/g) || []));
+  const ours = nums(l.mission || l.name);
   let best = null, bestScore = 0;
   for (const r of rll) {
     const rt = Date.parse(r.net || r.sortDate || "");
-    if (!Number.isFinite(rt) || Math.abs(rt - t) > 3 * 86400000) continue;
+    if (!Number.isFinite(rt) || Math.abs(rt - t) > 36 * 3600000) continue;
+    const theirs = nums(r.name);
+    if (ours.size && theirs.size && ![...ours].some(n => theirs.has(n))) continue;
     let score = 0;
     if (rocket && words(r.vehicle).includes(rocket)) score += 2;
     if (prov && words(r.provider).includes(prov)) score += 1;

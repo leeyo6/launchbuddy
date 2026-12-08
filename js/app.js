@@ -334,7 +334,7 @@ function bodyHtml(l) {
     <div class="map-key">${mapKeyHtml(l)}</div>
     <div data-tile="${esc(l.id)}">${spotTileHtml(l)}</div>
     <div class="btns">
-      <a class="btn primary" data-view href="#/view/${encodeURIComponent(l.id)}">${ICON.scope}<span>Viewfinder</span></a>
+      <a class="btn primary" data-view href="#/view/${encodeURIComponent(l.id)}">${ICON.scope}<span>Open viewfinder</span></a>
       <button class="btn icon ${on ? "on" : ""}" data-alerts aria-label="${on ? "Alerts on" : "Alert me if it changes"}" aria-pressed="${on}">${ICON.bell}</button>
       <button class="btn icon" data-share aria-label="Share">${ICON.share}</button>
     </div>

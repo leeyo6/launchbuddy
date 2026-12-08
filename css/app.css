@@ -333,3 +333,127 @@ button { cursor: pointer; }
 .vf-tele, .vf-lock { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(var(--safe-bottom) + 222px); padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 650; white-space: nowrap; background: rgba(0,0,0,0.5); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .vf-tele:empty { display: none; }
 .vf-lock { color: var(--amber); border: 1px solid rgba(255,189,61,0.4); font-family: inherit; }
+
+/* =====================================================================
+   Theme: mission control. Pure black, hairlines, square edges, condensed
+   uppercase headings, spaced-out data labels. White is the main color;
+   green / amber / red only ever mean status.
+   ===================================================================== */
+:root {
+  --bg: #000;
+  --surface: #0a0a0a;
+  --surface-2: #141414;
+  --line: rgba(255, 255, 255, 0.14);
+  --text: #f4f4f4;
+  --muted: #9a9a9a;
+  --dim: #626262;
+  --go: #3ddc84;
+  --go-ink: #000;
+  --head: "DIN Condensed", "DIN Alternate", "D-DIN", "Barlow Condensed", "Roboto Condensed", "Arial Narrow", sans-serif-condensed, sans-serif;
+  --label: ui-monospace, "SF Mono", "Roboto Mono", Menlo, monospace;
+}
+.shell { background: #000; }
+.mono { font-family: var(--label); letter-spacing: 0.02em; }
+
+/* header */
+.hdr { padding: 6px 18px 14px; border-bottom: 1px solid var(--line); margin-bottom: 0; }
+.brand { font-family: var(--head); font-weight: 700; font-size: 22px; letter-spacing: 1.5px; text-transform: uppercase; }
+.brand svg { width: 24px; height: 24px; }
+.loc { border-radius: 2px; background: transparent; border: 1px solid var(--line); font-family: var(--label); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; padding: 7px 10px; }
+.loc.on i { background: var(--text); box-shadow: none; }
+
+/* list: a table, not cards */
+.list { padding: 0 0 calc(var(--safe-bottom) + 16px); }
+.row { border-radius: 0; margin: 0; background: transparent; border: 0; border-bottom: 1px solid var(--line); }
+.row.open { background: transparent; border-color: var(--line); }
+.row-head { padding: 16px 18px; grid-template-columns: 70px 1fr auto; }
+.when-big { font-family: var(--label); font-size: 14px; font-weight: 600; letter-spacing: 0.5px; }
+.when-big.live { color: var(--text); }
+.when-small { font-family: var(--label); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--dim); }
+.name { font-family: var(--head); font-size: 19px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; line-height: 1.1; }
+.sub { font-family: var(--label); font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
+.mi { font-family: var(--label); font-size: 14px; font-weight: 600; }
+.mi span { font-size: 9.5px; letter-spacing: 1.2px; color: var(--dim); }
+.pill { border-radius: 2px; font-family: var(--label); letter-spacing: 1px; }
+
+/* the open launch reads like a mission hero: big name, mono countdown */
+.row.open .when-col { visibility: hidden; }
+.row.open .name { font-size: 34px; letter-spacing: 0.4px; white-space: normal; }
+.row.open .row-head { grid-template-columns: 0 1fr auto; gap: 0 12px; padding-top: 22px; }
+.body-inner { padding: 0 18px 20px; }
+.cd-big { font-family: var(--label); font-size: 40px; font-weight: 500; letter-spacing: 1px; text-align: left; padding: 6px 0 0; }
+.cd-when, .row.open .cd-when { font-family: var(--label); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); text-align: left; margin: 4px 0 16px; }
+
+/* master indicator: a square status block */
+.nom { border-radius: 2px; background: transparent; }
+.nom summary { padding: 11px 12px; }
+.nom-word { font-family: var(--label); font-size: 12px; font-weight: 700; letter-spacing: 2px; border-radius: 2px; padding: 4px 8px; }
+.nom-line { font-family: var(--label); font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase; }
+.nom-dots i, .nom-list li i { border-radius: 1px; width: 8px; height: 8px; }
+.nom-list li { font-family: var(--label); font-size: 11px; letter-spacing: 0.4px; grid-template-columns: 8px 86px 1fr; }
+.nom-list li b { text-transform: uppercase; letter-spacing: 1px; font-weight: 600; }
+.nom-news { border-radius: 2px; font-size: 12.5px; }
+
+/* map & spots */
+.mini-map { border-radius: 2px; border: 1px solid var(--line); }
+.map-key { font-family: var(--label); font-size: 10px; letter-spacing: 0.6px; text-transform: uppercase; }
+.map-key b { font-family: inherit; font-size: 11px; letter-spacing: 0.8px; }
+.spot-tile { border-radius: 2px; background: transparent; border: 1px solid var(--line); }
+.st-name { font-family: var(--head); font-size: 19px; letter-spacing: 0.5px; text-transform: uppercase; }
+.st-meta { font-family: var(--label); font-size: 10.5px; letter-spacing: 0.6px; text-transform: uppercase; }
+.cost { border-radius: 2px; font-family: var(--label); }
+.nav-btn { border-radius: 2px; background: transparent; }
+.go-btn { border-radius: 2px !important; background: var(--text) !important; color: #000 !important; box-shadow: none !important; font-family: var(--label); letter-spacing: 1.5px; text-transform: uppercase; font-size: 12px !important; }
+
+/* buttons: outlined rectangles, uppercase, an arrow on the main action */
+.btn, .btns .btn.primary { border-radius: 2px; background: transparent; border: 1px solid rgba(255,255,255,0.55); font-family: var(--label); font-size: 12px; font-weight: 600; letter-spacing: 1.5px; text-transform: uppercase; }
+.btns .btn.primary .ico { display: none; }
+.btns .btn.primary::after { content: "→"; font-size: 15px; letter-spacing: 0; }
+.btn.icon { border-color: var(--line); }
+.btn.icon.on { background: transparent; color: var(--go); border-color: var(--go); }
+.btn.solid { background: var(--text); color: #000; border-color: var(--text); }
+.btn:active { transform: none; background: rgba(255,255,255,0.08); }
+
+/* strips, notices, footer */
+.strip, .notice { border-radius: 2px; background: transparent; margin: 12px 18px; width: auto; font-family: var(--label); font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase; }
+.strip.plan { border-style: solid; border-color: var(--line); }
+.strip b { font-weight: 700; }
+.strip button, .strip .chev { color: var(--text); }
+.more-link { font-family: var(--label); font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted); }
+.foot { font-family: var(--label); font-size: 10px; letter-spacing: 0.6px; text-transform: uppercase; }
+
+/* sheets */
+.sheet { border-radius: 4px 4px 0 0; background: #0b0b0b; border-top: 1px solid var(--line); }
+.sheet h3, .pass-head h3 { font-family: var(--head); font-size: 26px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; }
+.sheet-sub, .pass-fine { font-size: 13px; }
+.pass-head > span { border-radius: 2px; background: transparent; border: 1px solid var(--line); }
+.pass-head p { font-family: var(--label); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; }
+.pass-why { color: var(--text); font-weight: 600; }
+.pass-list li b { font-family: var(--head); font-size: 17px; letter-spacing: 0.5px; text-transform: uppercase; }
+.pass-list li::before { color: var(--text); }
+.field, .trip-dates input { border-radius: 2px; background: transparent; }
+.opt { font-family: var(--label); font-size: 12.5px; letter-spacing: 0.8px; text-transform: uppercase; }
+.toast { border-radius: 2px; background: #111; border: 1px solid var(--line); font-family: var(--label); font-size: 11.5px; letter-spacing: 0.8px; text-transform: uppercase; }
+
+/* viewfinder: the same language over the sky */
+.vf-title b { font-family: var(--head); font-size: 20px; letter-spacing: 0.6px; text-transform: uppercase; }
+.vf-title span { font-family: var(--label); font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase; }
+.vf-x, .vf-btn { border-radius: 2px; }
+.vf-stream { border-radius: 2px; background: transparent; border: 1px solid rgba(255,255,255,0.6); font-family: var(--label); font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase; }
+.vf-stream.live { border-color: var(--red); }
+.vf-status { border-radius: 2px; font-family: var(--label); font-size: 11px; letter-spacing: 1.4px; text-transform: uppercase; }
+.vf-alert { border-radius: 2px; background: rgba(0,0,0,0.82); }
+.vf-alert b { font-family: var(--head); font-size: 20px; letter-spacing: 0.5px; text-transform: uppercase; }
+.vf-hint b { border-radius: 2px; font-family: var(--label); font-size: 12px; letter-spacing: 1.2px; text-transform: uppercase; font-weight: 600; }
+.vf-cd { font-family: var(--label); font-weight: 500; letter-spacing: 1px; }
+.vf-when, .vf-sound, .vf-fresh { font-family: var(--label); font-size: 10.5px; letter-spacing: 0.8px; text-transform: uppercase; }
+.vf-tele, .vf-lock { border-radius: 2px; font-family: var(--label); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; }
+.vf-btn small { font-family: var(--label); font-size: 9.5px; letter-spacing: 1px; text-transform: uppercase; }
+.vf-ring { border-radius: 2px; }
+.vf-ring.lock { border-color: var(--text); box-shadow: 0 0 0 1px rgba(255,255,255,0.4); }
+.vf-target .dot { border-radius: 1px; transform: rotate(45deg); }
+.vf-target .lbl { font-family: var(--label); letter-spacing: 1.5px; }
+
+/* Leaflet map in grayscale to match */
+.leaflet-tile-pane { filter: invert(1) grayscale(1) brightness(0.7) contrast(1.1); }
+.pin { border-radius: 1px; }

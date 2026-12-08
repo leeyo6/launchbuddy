@@ -280,10 +280,18 @@ export class Monitor extends DurableObject {
       Math.abs(a.net - now) - Math.abs(b.net - now));
     for (const r of order) {
       // The second source moving away from us is a reason to look again right now.
+      // (Once per new second-source time, so a lasting disagreement can't eat the data budget.)
       const cur = JSON.parse(r.data);
-      const m = matchRLL(cur, rll);
-      const nudged = m?.net && isPrecise(cur) && Math.abs(Date.parse(m.net) - Date.parse(cur.net)) > 3 * MIN && r.next_check > now + 2 * MIN;
+      const m = r.id.startsWith("test-") ? null : matchRLL(cur, rll);
+      const v = r.verify ? JSON.parse(r.verify) : {};
+      const nudged = m?.net && isPrecise(cur) && Math.abs(Date.parse(m.net) - Date.parse(cur.net)) > 3 * MIN &&
+        r.next_check > now + 2 * MIN && v.nudgedFor !== m.net;
       if (r.next_check > now && !nudged) continue;
+      if (nudged) {
+        this.sql.exec("UPDATE launches SET verify = ? WHERE id = ?", JSON.stringify({ ...v, nudgedFor: m.net }), r.id);
+        this.log(r.id, "verify", `RocketLaunch.Live shows ${m.net}: re-checking now`, now);
+        r.verify = JSON.stringify({ ...v, nudgedFor: m.net });
+      }
       if (!this.takeBudget(now)) {
         this.log(r.id, "check", "Waiting: hourly data limit reached", now);
         break;

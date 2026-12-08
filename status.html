@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LaunchBuddy · Monitor status</title>
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="css/app.css">
+<style>
+  html, body { overflow: auto; }
+  main { max-width: 760px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 18px) 18px 40px; }
+  h1 { font-family: var(--head); font-size: 30px; letter-spacing: 0.6px; text-transform: uppercase; }
+  .lbl { font-family: var(--label); font-size: 10.5px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted); }
+  .health { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); border: 1px solid var(--line); margin: 16px 0 22px; }
+  .health div { padding: 12px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .health b { display: block; font-family: var(--label); font-size: 13px; margin-top: 4px; }
+  .ok { color: var(--go); } .warn { color: var(--amber); } .bad { color: var(--red); }
+  table { width: 100%; border-collapse: collapse; font-family: var(--label); font-size: 11.5px; }
+  th { text-align: left; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); padding: 8px 6px; border-bottom: 1px solid var(--line); }
+  td { padding: 10px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.name { font-family: var(--head); font-size: 16px; text-transform: uppercase; letter-spacing: 0.4px; }
+  h2 { font-family: var(--head); font-size: 22px; text-transform: uppercase; letter-spacing: 0.5px; margin: 26px 0 8px; }
+  .ev { font-family: var(--label); font-size: 11.5px; padding: 7px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 70px 80px 1fr; gap: 8px; }
+  .ev span:first-child { color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <div class="lbl">LaunchBuddy</div>
+  <h1>Monitor status</h1>
+  <div class="lbl" id="when">Loading…</div>
+  <div class="health" id="health"></div>
+  <table><thead><tr><th>Launch</th><th>Status</th><th>Verified</th><th>Checked</th><th>Alerts</th></tr></thead><tbody id="rows"></tbody></table>
+  <h2>Recent decisions</h2>
+  <div id="events"></div>
+</main>
+<script type="module">
+import { FEED_URL } from "./js/feed.js";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ago = iso => { if (!iso) return "never"; const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? "just now" : m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
+const t = iso => iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "–";
+async function load() {
+  try {
+    const [s, h] = await Promise.all([fetch(`${FEED_URL}monitor`, { cache: "no-store" }).then(r => r.json()), fetch(`${FEED_URL}health`, { cache: "no-store" }).then(r => r.json())]);
+    const tickAge = s.lastTick ? (Date.now() - Date.parse(s.lastTick)) / 60000 : Infinity;
+    const cells = [
+      ["Agent loop", tickAge < 12 ? "Running" : "Stalled", tickAge < 12 ? "ok" : "bad", `last tick ${ago(s.lastTick)}`],
+      ["Launch feed", h.ok ? "OK" : "Down", h.ok ? "ok" : "bad", `updated ${ago(h.fetchedAt)}`],
+      ["Push alerts", s.pushReady ? "Ready" : "Not set up", s.pushReady ? "ok" : "warn", ""],
+      ["Payments", h.payments ? "On" : "Off (all free)", h.payments ? "ok" : "warn", ""],
+      ["Data budget", s.budget ? `${s.budget.n} calls this hour` : "–", "ok", ""],
+      ["2nd source", s.rllAt ? "RocketLaunch.Live" : "Not yet", s.rllAt ? "ok" : "warn", s.rllAt ? `checked ${ago(new Date(s.rllAt).toISOString())}` : ""],
+    ];
+    document.getElementById("health").innerHTML = cells.map(([k, v, c, d]) => `<div><span class="lbl">${k}</span><b class="${c}">${esc(v)}</b><span class="lbl">${esc(d)}</span></div>`).join("");
+    document.getElementById("rows").innerHTML = (s.launches || []).map(l => {
+      const v = l.verify || {};
+      const ver = l.pending ? `<span class="warn">Verifying change</span>` : v.scrubbed ? `<span class="bad">Scrubbed</span>` : v.agree === false ? `<span class="warn">Sources disagree</span>` : v.agree ? `<span class="ok">2 sources agree</span>` : `<span>1 source</span>`;
+      const st = l.status === "Go" ? "ok" : l.status === "Hold" || l.status === "Failure" ? "bad" : "warn";
+      return `<tr><td class="name">${esc(l.name)}<div class="lbl">${esc(t(l.net))}</div></td><td class="${st}">${esc(l.status)}</td><td>${ver}</td><td>${esc(ago(l.checkedAt))}${l.fails ? ` <span class="warn">(${l.fails} fails)</span>` : ""}</td><td>${l.subs}</td></tr>`;
+    }).join("") || `<tr><td colspan="5" class="lbl">Nothing being watched right now.</td></tr>`;
+    document.getElementById("events").innerHTML = (s.events || []).map(e => `<div class="ev"><span>${esc(new Date(e.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</span><span class="${e.kind === "error" ? "bad" : ["delay", "hold", "scrub", "earlier"].includes(e.kind) ? "warn" : ""}">${esc(e.kind.toUpperCase())}</span><span>${esc(e.text)}</span></div>`).join("");
+    document.getElementById("when").textContent = `Refreshed ${new Date().toLocaleTimeString()} · auto-refresh every 30 s`;
+  } catch (e) {
+    document.getElementById("when").innerHTML = `<span class="bad">Can't reach the worker: ${esc(e.message)}</span>`;
+  }
+}
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>
