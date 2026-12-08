@@ -1,14 +1,16 @@
 import { loadFeed, cachedFeed } from "./feed.js";
-import { distanceKm, kmToMi, bearing, compassWord, destination } from "./geo.js";
+import { distanceKm, kmToMi, bearing, compassWord, destination, lighting } from "./geo.js";
 import { mountViewer } from "./viewer.js";
-import { watchLaunch, liveStatus, freshness, remember } from "./live.js";
+import { watchLaunch, liveStatus, remember } from "./live.js";
+import { computeNominal } from "../shared/nominal.js";
+import { hasPass, payConfig, refreshPass, handleReturn, startCheckout, requestRestore, passEmail } from "./pass.js";
+import { pushMode, alertsOn, enableAlerts, disableAlerts, iosBrowser, iosTooOld } from "./alerts.js";
 
 // ---------------------------------------------------------------- state
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
 };
-const NEARBY_MI = 250;
 
 const state = {
   feed: cachedFeed(),
@@ -18,7 +20,8 @@ const state = {
   spots: [],
   cities: [],
   loc: LS.get("lb_loc", null),            // { lat, lon, label, mode: "gps" | "city" }
-  scope: LS.get("lb_scope", "us"),        // "us" | "near" | "world"
+  scope: LS.get("lb_scope", "us") === "world" ? "world" : "us", // other countries only when asked
+  trip: LS.get("lb_trip", null),          // { from: "2026-12-12", to: "2026-12-18" } when planning a visit
   open: null,                              // id of the expanded launch
   userClosed: false,                       // user collapsed everything on purpose
   picked: false,                           // user chose a row (otherwise we keep the top one open)
@@ -142,7 +145,29 @@ async function loadSpots() {
   } catch { /* optional */ }
 }
 
-// Which launches to show, in order: US by default, nearest site first, then soonest.
+// How far away this launch can be seen, by time of day at the pad (matches geo.visibility()).
+function viewRange(l) {
+  const light = lighting(new Date(l.net), l.pad.lat, l.pad.lon);
+  const maxMi = light.kind === "day" ? 150 : light.kind === "twilight" ? 700 : light.kind === "dusk" ? 250 : 400;
+  return { liftoffMi: 15, clearMi: 60, maxMi, light };
+}
+
+// "Tonight" mode: a launch in the next 3 hours (or just launched) that you could actually see.
+function isTonight(l, now = Date.now()) {
+  const toGo = netMs(l) - now;
+  if (!hasTime(l) || done(l) || toGo > 3 * 3600000 || toGo < -30 * 60000) return false;
+  const mi = distMi(l);
+  return mi == null ? l.location.country === "US" : mi <= viewRange(l).maxMi;
+}
+
+const dayStart = s => new Date(`${s}T00:00:00`).getTime();
+const tripLabel = t => {
+  const f = d => new Date(`${d}T12:00:00`).toLocaleDateString([], { month: "short", day: "numeric" });
+  return t.from === t.to ? f(t.from) : `${f(t.from)} – ${f(t.to)}`;
+};
+
+// Which launches to show, in order: a launch you can catch tonight first, then US launches by
+// distance and time. Other countries only when the user asks for them.
 function visibleLaunches() {
   const now = Date.now();
   const all = (state.feed?.launches || []).filter(l => {
@@ -156,10 +181,14 @@ function visibleLaunches() {
     if (state.loc && r.lat != null) regionMi.set(r.key, kmToMi(distanceKm(state.loc.lat, state.loc.lon, r.lat, r.lon)));
   }
   const rMi = l => regionMi.get(l.region.key) ?? distMi(l);
-  let list = all;
-  if (state.scope === "us") list = all.filter(l => l.location.country === "US");
-  if (state.scope === "near") list = state.loc ? all.filter(l => (rMi(l) ?? Infinity) <= NEARBY_MI) : all.filter(l => l.location.country === "US");
+  let list = state.scope === "world" ? all.filter(l => l.location.country !== "US") : all.filter(l => l.location.country === "US");
+  if (state.trip) {
+    const from = dayStart(state.trip.from), to = dayStart(state.trip.to) + 86400000;
+    list = list.filter(l => netMs(l) >= from && netMs(l) < to);
+  }
   return list.sort((a, b) => {
+    const ta = isTonight(a), tb = isTonight(b);
+    if (ta !== tb) return ta ? -1 : 1;
     if (state.loc && state.scope !== "world") {
       const da = Math.round((rMi(a) ?? 1e9) / 25), db = Math.round((rMi(b) ?? 1e9) / 25);
       if (da !== db) return da - db;
@@ -176,9 +205,6 @@ function renderShell() {
       <div class="brand">${LOGO}<span>LaunchBuddy</span></div>
       <button class="loc" data-loc></button>
     </header>
-    <div class="seg" role="group" aria-label="Which launches">
-      <button data-scope="us">US</button><button data-scope="near">Near me</button><button data-scope="world">World</button>
-    </div>
     <main class="list" id="list"></main>
   </div>`;
   app.onclick = onListClick;
@@ -190,7 +216,6 @@ function renderHeader() {
   if (!loc) return;
   loc.className = "loc" + (state.loc ? " on" : "");
   loc.innerHTML = `<i></i>${esc(state.loc?.label || "Set location")}`;
-  app.querySelectorAll("[data-scope]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.scope === state.scope)));
 }
 
 function rowHtml(l) {
@@ -252,39 +277,68 @@ function spotTileHtml(l) {
       <div class="st-name"><span>${esc(s.name)}</span><span class="cost ${s.cost === "free" ? "free" : ""}">${esc(costLabel(s.cost))}</span></div>
       <div class="st-meta">${s.fromYou != null ? `<b>${esc(fmtMi(s.fromYou))} mi</b> away · ` : ""}${esc(fmtMi(s.fromPad))} mi to pad · look ${esc(look)}</div>
       <div class="st-note">${esc(s.notes)}</div>
-      ${sel.all.length > 1 ? `<div class="st-nav">
+      ${sel.all.length > 1 ? (hasPass() ? `<div class="st-nav">
         <button class="nav-btn" data-spot-step="-1" aria-label="Previous spot">${ICON.prev}</button>
         <span>${sel.index + 1} of ${sel.all.length}</span>
         <button class="nav-btn" data-spot-step="1" aria-label="Next spot">${ICON.next}</button>
-      </div>` : ""}
+      </div>` : `<div class="st-nav"><button class="lock-link" data-pass="spots">🔒 ${sel.all.length - 1} more viewing spots</button></div>`) : ""}
     </div>
     <a class="go-btn" href="${dirUrl(s)}" target="_blank" rel="noopener" aria-label="Directions to ${esc(s.name)}">${ICON.go}<span>Go</span></a>
   </div>`;
 }
 
-function liveLineHtml(l) {
-  if (done(l)) return "";
-  const st = liveStatus(l);
-  const f = state.live?.[l.id];
-  const fresh = f ? freshness(f.checkedAt, f.ok) : "";
-  const detail = st.tone === "go" ? "" : st.detail;
-  return `<i></i><span><b>${esc(st.label)}</b>${detail ? ` · ${esc(detail)}` : ""}${fresh ? ` · ${esc(fresh)}` : ""}</span>`;
+// The master indicator: one word anyone can read, four checks behind it.
+// The worker's Monitor computes it; offline we compute a fallback from what we have.
+function nominalOf(l) {
+  const live = state.live?.[l.id];
+  let nom = live?.nominal || computeNominal(l, { checkedAt: live?.checkedAt || state.feed?.fetchedAt });
+  const st = liveStatus(l);                       // compared with the time this person planned around
+  if (st.label === "Scrubbed" && nom.word !== "SCRUBBED") nom = { ...nom, level: "bad", word: "SCRUBBED", line: st.detail };
+  return { nom, st, offline: live?.ok === false };
+}
+
+function nominalHtml(l) {
+  const { nom, st, offline } = nominalOf(l);
+  const lvl = nom.level === "done" ? "ok" : nom.level;
+  const news = st.shiftMin !== 0 || st.label === "Scrubbed" ? `<div class="nom-news ${st.tone}"><b>${esc(st.label)}</b> ${esc(st.detail)}</div>` : "";
+  const events = (state.live?.[l.id]?.events || []).slice(0, 3);
+  return `
+  <details class="nom lvl-${lvl}" data-nom="${esc(l.id)}">
+    <summary>
+      <span class="nom-word">${esc(nom.word)}</span>
+      <span class="nom-line">${esc(offline ? "Offline: showing last known" : nom.line)}</span>
+      <span class="nom-dots">${nom.checks.map(c => `<i class="${c.state}" title="${esc(c.label)}"></i>`).join("")}</span>
+    </summary>
+    <ul class="nom-list">${nom.checks.map(c => `<li class="${c.state}"><i></i><b>${esc(c.label)}</b><span>${esc(c.text)}</span></li>`).join("")}
+      ${events.map(e => `<li class="ev"><i></i><b>${esc(new Date(e.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</b><span>${esc(e.text.replace(/\s*\(.*\)$/, ""))}</span></li>`).join("")}
+    </ul>
+  </details>${news}`;
+}
+
+// What the map's rings mean, and where you stand. Works even if the map can't load.
+function mapKeyHtml(l) {
+  const vr = viewRange(l);
+  const mi = distMi(l);
+  const where = mi == null ? "" : mi <= vr.liftoffMi ? `<b class="g">You're close enough to see liftoff.</b>` : mi <= vr.clearMi ? `<b class="g">You're in the clear-view zone.</b>` : mi <= vr.maxMi ? `<b>You're in range: it'll be small and low.</b>` : `<b class="r">Too far to see from where you are.</b>`;
+  return `${where}<span><i class="k1"></i>${vr.liftoffMi} mi see liftoff</span><span><i class="k2"></i>${vr.clearMi} mi clear view</span><span><i class="k3"></i>up to ${vr.maxMi} mi ${vr.light.kind === "day" ? "in daylight" : vr.light.kind === "twilight" ? "(twilight glow)" : "at night"}</span>${l.trajectory?.azimuthDeg != null ? `<span><i class="k4"></i>flight path</span>` : ""}`;
 }
 
 function bodyHtml(l) {
-  const st = liveStatus(l);
+  const on = alertsOn(l.id);
   return `
   <div class="body-inner">
-    <div class="live-line ${st.tone}" data-live="${esc(l.id)}">${liveLineHtml(l)}</div>
+    <div data-status="${esc(l.id)}">${done(l) ? "" : nominalHtml(l)}</div>
+    ${hasTime(l) && !done(l) ? `<div class="cd-big mono" data-big="${esc(l.id)}">${esc(bigClock(l) || "")}</div>` : ""}
     <div class="cd-when" data-when-line="${esc(l.id)}">${esc(whenLine(l))}</div>
     <div class="mini-map" id="map-${esc(l.id)}"></div>
+    <div class="map-key">${mapKeyHtml(l)}</div>
     <div data-tile="${esc(l.id)}">${spotTileHtml(l)}</div>
     <div class="btns">
       <a class="btn primary" data-view href="#/view/${encodeURIComponent(l.id)}">${ICON.scope}<span>Viewfinder</span></a>
-      <button class="btn icon" data-remind aria-label="Remind me">${ICON.bell}</button>
+      <button class="btn icon ${on ? "on" : ""}" data-alerts aria-label="${on ? "Alerts on" : "Alert me if it changes"}" aria-pressed="${on}">${ICON.bell}</button>
       <button class="btn icon" data-share aria-label="Share">${ICON.share}</button>
     </div>
-    <div class="wx" id="wx-${esc(l.id)}">${l.weatherProbability != null ? `${Math.round(l.weatherProbability)}% chance of good launch weather` : ""}</div>
+    <div class="wx" id="wx-${esc(l.id)}"></div>
   </div>`;
 }
 
@@ -308,12 +362,13 @@ function mergeLive(slimL) {
   return l;
 }
 
-function refreshLiveLine(id) {
+function refreshStatus(id) {
   const l = findLaunch(id);
-  const el = document.querySelector(`[data-live="${CSS.escape(id)}"]`);
+  const el = document.querySelector(`[data-status="${CSS.escape(id)}"]`);
   if (!l || !el) return;
-  el.className = `live-line ${liveStatus(l).tone}`;
-  el.innerHTML = liveLineHtml(l);
+  const wasOpen = el.querySelector("details")?.open;
+  el.innerHTML = done(l) ? "" : nominalHtml(l);
+  if (wasOpen) el.querySelector("details").open = true;
   const w = document.querySelector(`[data-when-line="${CSS.escape(id)}"]`);
   if (w) w.textContent = whenLine(l);
 }
@@ -327,9 +382,11 @@ function syncOpenWatch() {
   if (!l || done(l)) return;
   remember(l);
   openWatch = watchLaunch(l, d => {
-    state.live = { ...(state.live || {}), [id]: { ok: d.ok, checkedAt: d.ok ? d.checkedAt : state.live?.[id]?.checkedAt } };
+    const prev = state.live?.[id] || {};
+    state.live = { ...(state.live || {}), [id]: d.ok ? { ok: true, checkedAt: d.checkedAt, nominal: d.nominal, verify: d.verify, wx: d.wx, events: d.events } : { ...prev, ok: false } };
     if (d.ok) mergeLive(d.launch);
-    refreshLiveLine(id);
+    refreshStatus(id);
+    if (d.ok && !d.wx) loadForecast(findLaunch(id)); // the worker has no forecast yet: ask NWS directly
   });
 }
 
@@ -346,12 +403,19 @@ function renderList({ keepMap = false } = {}) {
   let html = "";
   if (!state.loc) html += `<div class="notice">📍 <span>See <b>how far</b> each launch is and where to watch.</span><button class="btn" data-loc>Set</button></div>`;
   if (state.feed && state.via === "cache") html += `<div class="notice warn">⚠️ <span>Offline: showing saved launches.</span><button class="btn" data-retry>Retry</button></div>`;
+  if (state.scope === "world") html += `<div class="strip">🌍 <span>Launches outside the US</span><button data-scope="us">Back to US</button></div>`;
+  if (state.trip) html += `<div class="strip">🧳 <span>Your trip: <b>${esc(tripLabel(state.trip))}</b> · ${launches.length} launch${launches.length === 1 ? "" : "es"}</span><button data-trip>Change</button><button data-trip-clear aria-label="Clear trip">✕</button></div>`;
+  else if (!launches.some(l => isTonight(l)) && state.feed) html += `<button class="strip plan" data-trip>🗓️ <span><b>Planning a trip?</b> Pick your dates and see what's launching.</span><span class="chev">›</span></button>`;
 
   if (!state.feed && state.loading) html += `<div class="skel"></div><div class="skel"></div><div class="skel"></div>`;
   else if (!state.feed) html += `<div class="empty"><div class="big">📡</div>Can't reach launch data right now.<br><button class="btn" data-retry>Try again</button></div>`;
-  else if (!launches.length) html += `<div class="empty"><div class="big">🌙</div>No launches ${state.scope === "near" ? `within ${NEARBY_MI} miles` : "scheduled"} right now.<br><button class="btn" data-scope="${state.scope === "near" ? "us" : "world"}">Show ${state.scope === "near" ? "all US" : "worldwide"}</button></div>`;
+  else if (!launches.length) html += `<div class="empty"><div class="big">🌙</div>${state.trip ? "No launches scheduled for those dates yet. Dates fill in about a month ahead, so check back." : "No launches scheduled right now."}<br>${state.trip ? `<button class="btn" data-trip>Change dates</button>` : ""}</div>`;
   else html += launches.map(rowHtml).join("");
 
+  if (state.feed && state.scope === "us") {
+    const others = (state.feed.launches || []).filter(l => l.location.country !== "US" && hasDay(l) && !done(l) && netMs(l) > Date.now()).length;
+    if (others) html += `<button class="more-link" data-scope="world">Launches in other countries (${others}) ›</button>`;
+  }
   if (state.feed) {
     const mins = Math.round((Date.now() - new Date(state.feed.fetchedAt).getTime()) / 60000);
     html += `<div class="foot">Data: <a href="https://thespacedevs.com/llapi" target="_blank" rel="noopener">Launch Library 2</a> · updated ${mins < 1 ? "just now" : mins + " min ago"}<br>Launch times change often. Check again on the day.</div>`;
@@ -366,7 +430,6 @@ function renderList({ keepMap = false } = {}) {
     const slot = document.getElementById(`map-${openId}`);
     if (slot && keptMap && map) { slot.replaceWith(keptMap); map.invalidateSize(); }
     else if (slot) drawMap(findLaunch(openId));
-    loadForecast(findLaunch(openId));
   }
   startTicker();
   syncOpenWatch();
@@ -400,7 +463,6 @@ function toggle(id) {
     const l = findLaunch(state.open);
     const row = listEl.querySelector(`.row[data-id="${CSS.escape(state.open)}"]`);
     drawMap(l);
-    loadForecast(l);
     syncOpenWatch();
     setTimeout(() => {
       const r = row.getBoundingClientRect(), lr = listEl.getBoundingClientRect();
@@ -414,8 +476,11 @@ function onListClick(e) {
   if (e.target.closest("[data-view]") && typeof window.DeviceOrientationEvent?.requestPermission === "function") {
     DeviceOrientationEvent.requestPermission().catch(() => {});
   }
-  const t = e.target.closest("[data-toggle],[data-scope],[data-loc],[data-retry],[data-remind],[data-share],[data-spot-step]");
+  const t = e.target.closest("[data-toggle],[data-scope],[data-loc],[data-retry],[data-alerts],[data-share],[data-spot-step],[data-pass],[data-trip],[data-trip-clear]");
   if (!t) return;
+  if (t.dataset.pass != null) return openPassSheet(t.dataset.pass);
+  if (t.hasAttribute("data-trip")) return openTripSheet();
+  if (t.hasAttribute("data-trip-clear")) { setTrip(null); return; }
   if (t.dataset.spotStep) {
     const l = findLaunch(t.closest(".row").dataset.id);
     const sel = l && selectedSpot(l);
@@ -425,7 +490,6 @@ function onListClick(e) {
   }
   if (t.hasAttribute("data-toggle")) return toggle(t.closest(".row").dataset.id);
   if (t.dataset.scope) {
-    if (t.dataset.scope === "near" && !state.loc) { openLocationSheet(); }
     state.scope = t.dataset.scope;
     LS.set("lb_scope", state.scope);
     state.userClosed = false;
@@ -438,7 +502,7 @@ function onListClick(e) {
   if (t.hasAttribute("data-retry")) { state.loading = true; renderList(); return sync(); }
   const l = findLaunch(t.closest(".row")?.dataset.id);
   if (!l) return;
-  if (t.hasAttribute("data-remind")) addToCalendar(l);
+  if (t.hasAttribute("data-alerts")) onAlertsTap(l, t);
   if (t.hasAttribute("data-share")) shareLaunch(l);
 }
 
@@ -504,6 +568,141 @@ function openLocationSheet() {
   };
 }
 
+
+// ---------------------------------------------------------------- sheets
+function openSheet(html, onClick) {
+  sheetRoot.innerHTML = `<div class="sheet-bg"><div class="sheet" role="dialog" aria-modal="true">${html}</div></div>`;
+  const bg = sheetRoot.firstElementChild;
+  const close = () => (sheetRoot.innerHTML = "");
+  bg.onclick = e => {
+    if (e.target === bg || e.target.closest("[data-close]")) return close();
+    onClick?.(e, close, bg);
+  };
+  return bg;
+}
+
+// Trip planning: pick arrival and departure dates; the list shows launches in that window.
+function setTrip(trip) {
+  state.trip = trip;
+  LS.set("lb_trip", trip);
+  state.open = null; state.userClosed = false; state.picked = false;
+  renderList();
+}
+function openTripSheet() {
+  const today = new Date().toISOString().slice(0, 10);
+  const t = state.trip || { from: today, to: new Date(Date.now() + 6 * 86400000).toISOString().slice(0, 10) };
+  const bg = openSheet(`
+    <h3>When are you visiting?</h3>
+    <p class="sheet-sub">We'll show the launches during your stay. Dates firm up about a month ahead.</p>
+    <div class="trip-dates">
+      <label>Arrive<input type="date" data-from value="${esc(t.from)}" min="${today}"></label>
+      <label>Leave<input type="date" data-to value="${esc(t.to)}" min="${today}"></label>
+    </div>
+    <div class="sheet-btns"><button class="btn primary solid" data-save>Show my launches</button>${state.trip ? `<button class="btn" data-clear>Clear</button>` : ""}</div>`,
+    (e, close, bg) => {
+      if (e.target.closest("[data-clear]")) { close(); return setTrip(null); }
+      if (!e.target.closest("[data-save]")) return;
+      let from = bg.querySelector("[data-from]").value, to = bg.querySelector("[data-to]").value;
+      if (!from) return;
+      if (!to || to < from) to = from;
+      close();
+      setTrip({ from, to });
+    });
+  return bg;
+}
+
+// The Launch Pass: shown only when someone taps a paid feature. One price, one button.
+const PASS_WHY = {
+  alerts: "Get a heads-up if it's delayed, moved earlier, on hold or scrubbed.",
+  spots: "See every viewing spot, not just the top pick.",
+  viewfinder: "Add the flight path, altitude and speed to your viewfinder.",
+};
+function openPassSheet(reason = "") {
+  const cfg = payConfig();
+  openSheet(`
+    <div class="pass-head"><span>🚀</span><div><h3>Launch Pass</h3><p>${esc(cfg.price)} once · yours on any phone</p></div></div>
+    ${PASS_WHY[reason] ? `<p class="pass-why">${esc(PASS_WHY[reason])}</p>` : ""}
+    <ul class="pass-list">
+      <li><b>Alerts that matter</b>Delays, earlier times, holds and scrubs, verified before we send them</li>
+      <li><b>Flight path &amp; telemetry</b>Altitude, speed and the path live in your viewfinder, even while you film</li>
+      <li><b>Every viewing spot</b>Free, paid, family-friendly, with directions</li>
+    </ul>
+    <button class="btn primary solid big" data-buy>Get Launch Pass · ${esc(cfg.price)}</button>
+    <p class="pass-fine">Apple Pay, Google Pay or card. No account, no subscription. New phone later? Tap Restore and use the same email.</p>
+    <div class="sheet-btns"><button class="btn" data-restore>Restore purchase</button><button class="btn" data-close>Not now</button></div>`,
+    async (e, close, bg) => {
+      if (e.target.closest("[data-restore]")) return openRestoreSheet();
+      const b = e.target.closest("[data-buy]");
+      if (!b) return;
+      b.disabled = true; b.textContent = "Opening secure checkout…";
+      try { await startCheckout(); } catch (err) { b.disabled = false; b.textContent = `Get Launch Pass · ${cfg.price}`; toast(err.message); }
+    });
+}
+function openRestoreSheet() {
+  openSheet(`
+    <h3>Restore your Launch Pass</h3>
+    <p class="sheet-sub">Enter the email from your receipt. We'll send a link that turns your pass on for this phone.</p>
+    <input class="field" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" data-email value="${esc(passEmail() || "")}">
+    <div class="sheet-btns"><button class="btn primary solid" data-send>Email me a link</button><button class="btn" data-close>Cancel</button></div>
+    <p class="pass-fine" data-msg></p>`,
+    async (e, close, bg) => {
+      const b = e.target.closest("[data-send]");
+      if (!b) return;
+      const msg = bg.querySelector("[data-msg]");
+      b.disabled = true;
+      try {
+        const r = await requestRestore(bg.querySelector("[data-email]").value);
+        msg.textContent = r.ok ? r.message : r.error;
+      } catch { msg.textContent = "No connection. Try again when you're online."; }
+      b.disabled = false;
+    });
+}
+
+// Alerts: the bell. Pass first, then the right path for this phone.
+async function onAlertsTap(l, btn) {
+  if (alertsOn(l.id)) {
+    await disableAlerts(l.id);
+    btn.classList.remove("on"); btn.setAttribute("aria-pressed", "false");
+    return toast("Alerts off for this launch");
+  }
+  if (!hasPass()) return openPassSheet("alerts");
+  const mode = pushMode();
+  if (mode === "install") return openInstallSheet(l);
+  if (mode === "none") return openCalendarSheet(l);
+  btn.disabled = true;
+  try {
+    await enableAlerts(l.id);
+    btn.classList.add("on"); btn.setAttribute("aria-pressed", "true");
+    toast("Alerts on: we'll tell you if anything changes");
+  } catch (err) {
+    openCalendarSheet(l, err.message);
+  } finally { btn.disabled = false; }
+}
+
+function openInstallSheet(l) {
+  const chrome = iosBrowser === "chrome", other = iosBrowser !== "safari" && !chrome;
+  const share = chrome ? "the <b>Share</b> icon in the address bar (top right)" : other ? "the browser's <b>Share</b> option" : "the <b>Share</b> button at the bottom";
+  openSheet(`
+    <h3>One step for alerts on iPhone</h3>
+    <p class="sheet-sub">iPhones only send alerts from apps on your Home Screen. It takes 10 seconds and adds no App Store download.</p>
+    <ol class="steps">
+      <li>Tap ${share} <span class="kbd">⎋</span></li>
+      <li>Choose <b>Add to Home Screen</b></li>
+      <li>Open <b>LaunchBuddy</b> from your Home Screen and tap the 🔔 again</li>
+    </ol>
+    <p class="pass-fine">Your Launch Pass comes with you. If it doesn't, use Restore with your email.</p>
+    <div class="sheet-btns"><button class="btn" data-cal>Use a calendar reminder instead</button><button class="btn" data-close>OK</button></div>`,
+    (e, close) => { if (e.target.closest("[data-cal]")) { close(); addToCalendar(l); } });
+}
+
+function openCalendarSheet(l, why = "") {
+  openSheet(`
+    <h3>Remind me with my calendar</h3>
+    <p class="sheet-sub">${esc(why || (iosTooOld() ? "This iPhone is too old for web alerts." : "This browser can't receive alerts."))} A calendar reminder 1 hour and 15 minutes before still works. It won't know about delays, so check the app before you leave.</p>
+    <div class="sheet-btns"><button class="btn primary solid" data-cal>Add to calendar</button><button class="btn" data-close>Cancel</button></div>`,
+    (e, close) => { if (e.target.closest("[data-cal]")) { close(); addToCalendar(l); } });
+}
+
 // ---------------------------------------------------------------- map
 let leafletPromise = null;
 function loadLeaflet() {
@@ -536,8 +735,20 @@ async function drawMap(l) {
   const pin = (cls, size = 18) => L.divIcon({ className: "", html: `<div class="pin ${cls}"></div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
   map._lbPin = pin;
   const pts = [[l.pad.lat, l.pad.lon]];
+  const vr = viewRange(l);
+  const MI = 1609.34;
+  // Viewing range: where you see liftoff itself, where the climb is clear, and the farthest it shows.
+  L.circle([l.pad.lat, l.pad.lon], { radius: vr.maxMi * MI, color: "#5fb3ff", weight: 1, opacity: 0.5, dashArray: "2 6", fill: false, interactive: false }).addTo(map);
+  L.circle([l.pad.lat, l.pad.lon], { radius: vr.clearMi * MI, color: "#2ee59d", weight: 1.2, opacity: 0.6, dashArray: "5 6", fillOpacity: 0.04, interactive: false }).addTo(map);
+  L.circle([l.pad.lat, l.pad.lon], { radius: vr.liftoffMi * MI, color: "#2ee59d", weight: 1.5, opacity: 0.8, fillOpacity: 0.08, interactive: false }).addTo(map);
+  // Flight direction as a cone; wider when we're less sure of it.
   if (l.trajectory?.azimuthDeg != null) {
-    const line = [0, 15, 30, 45].map(km => { const p = destination(l.pad.lat, l.pad.lon, l.trajectory.azimuthDeg, km); return [p.lat, p.lon]; });
+    const az = l.trajectory.azimuthDeg;
+    const spread = { high: 6, medium: 12, low: 22 }[l.trajectory.confidence] ?? 15;
+    const fan = [];
+    for (let a = -spread; a <= spread; a += spread / 4) { const q = destination(l.pad.lat, l.pad.lon, az + a, 120); fan.push([q.lat, q.lon]); }
+    L.polygon([[l.pad.lat, l.pad.lon], ...fan, [l.pad.lat, l.pad.lon]], { color: "#ffbd3d", weight: 1, opacity: 0.7, fillColor: "#ffbd3d", fillOpacity: 0.16, interactive: false }).addTo(map);
+    const line = [0, 30, 60, 120].map(km => { const q = destination(l.pad.lat, l.pad.lon, az, km); return [q.lat, q.lon]; });
     L.polyline(line, { color: "#ffbd3d", weight: 3, dashArray: "2 7", lineCap: "round", opacity: 0.95, interactive: false }).addTo(map);
   }
   L.marker([l.pad.lat, l.pad.lon], { icon: pin("pad", 14), keyboard: false }).addTo(map).bindTooltip(esc(padShort(l.pad.name)), { direction: "top", offset: [0, -8] });
@@ -644,6 +855,9 @@ function onRoute() {
       loc: state.loc,
       firmOf: hasTime,
       onLive: mergeLive,
+      live: state.live?.[l.id] || null,
+      paid: hasPass(),
+      onUnlock: reason => openPassSheet(reason),
       title: title(l),
       sub: `${padShort(l.pad.name)}${distMi(l) != null ? ` · ${fmtMi(distMi(l))} mi away` : ""}`,
       onBack: () => { location.hash = `#/l/${encodeURIComponent(l.id)}`; },
@@ -659,6 +873,9 @@ const LOGO = `<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16
 
 window.addEventListener("hashchange", onRoute);
 onRoute();
+// Back from Stripe checkout or a restore email?
+handleReturn().then(r => { if (r) { toast(r.text); if (r.ok && route().name !== "view") renderList({ keepMap: true }); } });
+refreshPass();
 loadSpots().then(() => { if (route().name !== "view" && state.open) renderList({ keepMap: true }); });
 sync();
 refreshGpsIfAllowed();
@@ -668,4 +885,4 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && route().name !== "view" && Date.now() - state.lastSync > 10 * 60000) { sync(); refreshGpsIfAllowed(); }
 });
 window.addEventListener("online", () => sync());
-if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});

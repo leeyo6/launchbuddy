@@ -96,7 +96,7 @@ export function watchLaunch(l, onData) {
       const body = await res.json();
       if (!stopped && body?.launch?.id === l.id) {
         net = body.launch.net || net;
-        onData({ ok: true, launch: body.launch, checkedAt: body.checkedAt });
+        onData({ ok: true, launch: body.launch, checkedAt: body.checkedAt, nominal: body.nominal || null, verify: body.verify || null, wx: body.wx || null, events: body.events || [] });
       }
     } catch {
       if (!stopped) onData({ ok: false });

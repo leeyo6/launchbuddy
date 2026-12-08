@@ -3,6 +3,7 @@
 // Live status (delays, holds, scrubs) is polled in small pieces so the countdown stays honest.
 import { distanceKm, bearing, wrap180, skyPosition, ASCENT, compassWord } from "./geo.js";
 import { watchLaunch, liveStatus, freshness, remember } from "./live.js";
+import { computeNominal } from "../shared/nominal.js";
 
 const PATH_END = 150;                        // seconds of predicted flight we draw
 // Phone main cameras see about 69° across the sensor's long side. What actually shows on
@@ -34,12 +35,22 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 
 const hm = ms => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onLive }) {
+// Estimated flight numbers from the typical ascent profile (no rocket shares live telemetry
+// publicly in a form we can use, so these are clearly marked "est.").
+function flightAt(t) {
+  const a = ascentAt(Math.max(0, t)), b = ascentAt(Math.max(0, t) + 1);
+  const kmPerS = Math.hypot(b.downrangeKm - a.downrangeKm, b.altKm - a.altKm);
+  return { altKm: a.altKm, downKm: a.downrangeKm, mph: kmPerS * 3600 * 0.621371 };
+}
+const fmtAlt = km => { const ft = km * 3280.84; return ft < 100000 ? `${(Math.round(ft / 100) * 100).toLocaleString()} ft` : `${(km * 0.621371).toFixed(1)} mi`; };
+const fmtMi = km => { const m = km * 0.621371; return m < 10 ? m.toFixed(1) : Math.round(m).toLocaleString(); };
+
+export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onLive, live = null, paid = true, onUnlock }) {
   const pad = launch.pad;
   const az = launch.trajectory?.azimuthDeg ?? null;
   remember(launch);                          // the time they planned around, for "Delayed 12 min"
   let L = launch, liftoff = new Date(L.net).getTime(), isFirm = firmOf(L);
-  let liveOk = null, checkedAt = null, lastKey = null;
+  let liveOk = live?.ok ?? null, checkedAt = live?.checkedAt || null, lastKey = null, nominal = live?.nominal || null;
 
   root.onclick = null;
   root.innerHTML = `
@@ -59,6 +70,7 @@ export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onL
     <div class="vf-status" data-status><i></i><span></span></div>
     <div class="vf-alert" data-alert><b></b><span></span></div>
     <div class="vf-rectime mono" data-rectime>● 0:00</div>
+    ${paid ? `<div class="vf-tele mono" data-tele></div>` : `<button class="vf-lock" data-unlock>🔒 Flight path, altitude &amp; speed</button>`}
 
     <div class="vf-bottom">
       <div class="vf-cd mono" data-cd>--:--</div>
@@ -163,6 +175,7 @@ export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onL
     if (!window.MediaRecorder) return flash("Recording isn't supported here");
     if (!(await camOn())) return flash("Allow the camera to record");
     try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); } catch { mic = null; }
+    // Clean camera footage; the stats stay live on screen while filming.
     const stream = new MediaStream([...cam.getVideoTracks(), ...(mic ? mic.getAudioTracks() : [])]);
     const type = mime();
     recorder = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 8_000_000 } : undefined);
@@ -285,7 +298,7 @@ export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onL
     }
 
     // Predicted path from the pad, as a dashed curve with minute marks.
-    if (!user) return;
+    if (!user || !paid) return;
     const tNow = (now - liftoff) / 1000;
     if (az == null || tNow > PATH_END) return;
     ctx.setLineDash([3, 7]);
@@ -311,6 +324,22 @@ export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onL
       ctx.beginPath(); ctx.arc(q.x, q.y, 3.5, 0, Math.PI * 2); ctx.fill();
       ctx.fillText(`+${t / 60} min`, q.x, q.y - 9);
     }
+  }
+
+  // One line of flight data (estimated), or distance to the pad before liftoff.
+  function telemetryText(now) {
+    const t = (now - liftoff) / 1000;
+    if (!user) return "";
+    if (t < 0 || !isFirm) {
+      const km = distanceKm(user.lat, user.lon, pad.lat, pad.lon);
+      const b = bearing(user.lat, user.lon, pad.lat, pad.lon);
+      return `Pad ${fmtMi(km)} mi ${compassWord(b)} (${Math.round(b)}°)`;
+    }
+    if (t > PATH_END + 60) return "Beyond tracking range";
+    const f = flightAt(Math.min(t, PATH_END));
+    const sp = skyPosition(user.lat, user.lon, pad.lat, pad.lon, az, ascentAt(Math.min(t, PATH_END)));
+    const rangeKm = Math.hypot(distanceKm(user.lat, user.lon, sp.lat, sp.lon), f.altKm);
+    return `Alt ${fmtAlt(f.altKm)} · ${Math.round(f.mph / 10) * 10 > 0 ? (Math.round(f.mph / 10) * 10).toLocaleString() : 0} mph · ${fmtMi(rangeKm)} mi from you · est.`;
   }
 
   // Seconds after liftoff when the rocket climbs clear of the horizon from here.
@@ -393,6 +422,8 @@ export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onL
       sEl.textContent = parts.join(" · ");
     }
     $("[data-fresh]").textContent = freshness(checkedAt, liveOk);
+    const tele = $("[data-tele]");
+    if (tele) tele.textContent = telemetryText(now);
     if (recorder) {
       const r = Math.floor((now - recStart) / 1000);
       $("[data-rectime]").textContent = `● ${Math.floor(r / 60)}:${p2(r % 60)}`;
@@ -402,9 +433,13 @@ export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onL
   // ---------- live status
   function renderStatus() {
     const st = liveStatus(L);
+    // The master word (NOMINAL / WATCH / HOLD …) from the Monitor; a personal delay note beats it.
+    const nom = nominal || computeNominal(L, { checkedAt });
     const s = $("[data-status]");
-    s.className = `vf-status ${st.tone}`;
-    s.querySelector("span").textContent = st.label;
+    const personal = st.shiftMin !== 0 || st.label === "Scrubbed";
+    const tone = personal ? st.tone : { ok: "go", done: "go", warn: "wait", bad: "hold" }[nom.level] || "wait";
+    s.className = `vf-status ${tone}`;
+    s.querySelector("span").textContent = personal ? st.label : `${nom.word}${nom.level === "ok" ? "" : ` · ${nom.line}`}`;
     const alert = $("[data-alert]");
     const show = st.tone === "hold" || st.tone === "bad" || st.shiftMin !== 0;
     alert.className = `vf-alert ${show ? "show " + st.tone : ""}`;
@@ -425,6 +460,7 @@ export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onL
       liftoff = new Date(L.net).getTime();
       isFirm = firmOf(L);
       checkedAt = d.checkedAt;
+      nominal = d.nominal || null;
       onLive?.(d.launch);
     }
     renderStatus();
@@ -437,6 +473,7 @@ export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onL
     if (!b) return;
     if (b.hasAttribute("data-back")) { if (recorder) stopRec(); else onBack(); }
     else if (b.hasAttribute("data-perm")) askCompass();
+    else if (b.hasAttribute("data-unlock")) onUnlock?.("viewfinder");
     else if (b.hasAttribute("data-cam")) cam ? camOff() : camOn();
     else if (b.hasAttribute("data-rec")) recorder ? stopRec() : startRec();
   };
