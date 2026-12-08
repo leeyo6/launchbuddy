@@ -1,6 +1,7 @@
 import { loadFeed, cachedFeed } from "./feed.js";
 import { distanceKm, kmToMi, bearing, compassWord, destination } from "./geo.js";
 import { mountViewer } from "./viewer.js";
+import { watchLaunch, liveStatus, freshness, remember } from "./live.js";
 
 // ---------------------------------------------------------------- state
 const LS = {
@@ -23,6 +24,7 @@ const state = {
   picked: false,                           // user chose a row (otherwise we keep the top one open)
 };
 let teardown = null, tickTimer = null, map = null;
+let openWatch = null, openWatchId = null;   // small live polls for the launch that's open
 
 const app = document.getElementById("app");
 const sheetRoot = document.getElementById("sheet-root");
@@ -260,10 +262,21 @@ function spotTileHtml(l) {
   </div>`;
 }
 
+function liveLineHtml(l) {
+  if (done(l)) return "";
+  const st = liveStatus(l);
+  const f = state.live?.[l.id];
+  const fresh = f ? freshness(f.checkedAt, f.ok) : "";
+  const detail = st.tone === "go" ? "" : st.detail;
+  return `<i></i><span><b>${esc(st.label)}</b>${detail ? ` · ${esc(detail)}` : ""}${fresh ? ` · ${esc(fresh)}` : ""}</span>`;
+}
+
 function bodyHtml(l) {
+  const st = liveStatus(l);
   return `
   <div class="body-inner">
-    <div class="cd-when">${esc(whenLine(l))}</div>
+    <div class="live-line ${st.tone}" data-live="${esc(l.id)}">${liveLineHtml(l)}</div>
+    <div class="cd-when" data-when-line="${esc(l.id)}">${esc(whenLine(l))}</div>
     <div class="mini-map" id="map-${esc(l.id)}"></div>
     <div data-tile="${esc(l.id)}">${spotTileHtml(l)}</div>
     <div class="btns">
@@ -286,6 +299,38 @@ function selectSpot(l, spotId, { pan = true } = {}) {
     if (pan && m && !map.getBounds().pad(-0.15).contains(m.getLatLng())) map.panTo(m.getLatLng());
     m?.setZIndexOffset(1000);
   }
+}
+
+// Fold a small live update into the saved feed so every screen agrees.
+function mergeLive(slimL) {
+  const l = findLaunch(slimL.id);
+  if (l) Object.assign(l, slimL);
+  return l;
+}
+
+function refreshLiveLine(id) {
+  const l = findLaunch(id);
+  const el = document.querySelector(`[data-live="${CSS.escape(id)}"]`);
+  if (!l || !el) return;
+  el.className = `live-line ${liveStatus(l).tone}`;
+  el.innerHTML = liveLineHtml(l);
+  const w = document.querySelector(`[data-when-line="${CSS.escape(id)}"]`);
+  if (w) w.textContent = whenLine(l);
+}
+
+// Keep the open launch's time and status current with ~0.5 KB polls.
+function syncOpenWatch() {
+  const id = route().name === "view" ? null : state.open;
+  if (id === openWatchId) return;
+  openWatch?.(); openWatch = null; openWatchId = id;
+  const l = id && findLaunch(id);
+  if (!l || done(l)) return;
+  remember(l);
+  openWatch = watchLaunch(l, d => {
+    state.live = { ...(state.live || {}), [id]: { ok: d.ok, checkedAt: d.ok ? d.checkedAt : state.live?.[id]?.checkedAt } };
+    if (d.ok) mergeLive(d.launch);
+    refreshLiveLine(id);
+  });
 }
 
 function renderList({ keepMap = false } = {}) {
@@ -324,6 +369,7 @@ function renderList({ keepMap = false } = {}) {
     loadForecast(findLaunch(openId));
   }
   startTicker();
+  syncOpenWatch();
 }
 
 const findLaunch = id => state.feed?.launches.find(l => l.id === id) || null;
@@ -349,11 +395,13 @@ function toggle(id) {
     row.querySelector("[data-toggle]").setAttribute("aria-expanded", String(open));
     if (!open) setTimeout(() => { if (state.open !== rid) body.innerHTML = ""; }, 380);
   }
+  if (!state.open) syncOpenWatch();
   if (state.open) {
     const l = findLaunch(state.open);
     const row = listEl.querySelector(`.row[data-id="${CSS.escape(state.open)}"]`);
     drawMap(l);
     loadForecast(l);
+    syncOpenWatch();
     setTimeout(() => {
       const r = row.getBoundingClientRect(), lr = listEl.getBoundingClientRect();
       if (r.bottom > lr.bottom || r.top < lr.top) listEl.scrollBy({ top: r.top - lr.top - 8, behavior: "smooth" });
@@ -590,10 +638,12 @@ function onRoute() {
     if (!l) { location.replace("#/"); return; }
     destroyMap();
     clearInterval(tickTimer);
+    syncOpenWatch();   // the viewfinder runs its own live polls
     app.onclick = null;
     teardown = mountViewer(app, l, {
       loc: state.loc,
-      isFirm: hasTime(l),
+      firmOf: hasTime,
+      onLive: mergeLive,
       title: title(l),
       sub: `${padShort(l.pad.name)}${distMi(l) != null ? ` · ${fmtMi(distMi(l))} mi away` : ""}`,
       onBack: () => { location.hash = `#/l/${encodeURIComponent(l.id)}`; },
@@ -612,9 +662,10 @@ onRoute();
 loadSpots().then(() => { if (route().name !== "view" && state.open) renderList({ keepMap: true }); });
 sync();
 refreshGpsIfAllowed();
-setInterval(() => { if (!document.hidden) sync(); }, 5 * 60 * 1000);
+// The whole feed only changes every 15 min at the worker; the open launch gets small live polls instead.
+setInterval(() => { if (!document.hidden && route().name !== "view") sync(); }, 15 * 60 * 1000);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && Date.now() - state.lastSync > 60000) { sync(); refreshGpsIfAllowed(); }
+  if (!document.hidden && route().name !== "view" && Date.now() - state.lastSync > 10 * 60000) { sync(); refreshGpsIfAllowed(); }
 });
 window.addEventListener("online", () => sync());
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

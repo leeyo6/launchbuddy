@@ -1,8 +1,10 @@
 // Viewfinder: a floating marker sits on the pad (then rides the rocket's expected path)
-// over the live camera. Countdown and record button at the bottom; that's it.
+// over the live camera, or over a drawn horizon and compass if the camera is off.
+// Live status (delays, holds, scrubs) is polled in small pieces so the countdown stays honest.
 import { distanceKm, bearing, wrap180, skyPosition, ASCENT, compassWord } from "./geo.js";
+import { watchLaunch, liveStatus, freshness, remember } from "./live.js";
 
-const PATH_T = [20, 40, 60, 90, 120, 150];  // predicted path dots (seconds after liftoff)
+const PATH_END = 150;                        // seconds of predicted flight we draw
 // Phone main cameras see about 69° across the sensor's long side. What actually shows on
 // screen depends on the video shape and how it's cropped to fill the screen; see fov().
 const SENSOR_LONG_FOV = 69;
@@ -30,17 +32,21 @@ function clock(sec) {
 }
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
+const hm = ms => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+export function mountViewer(root, launch, { loc, onBack, firmOf, title, sub, onLive }) {
   const pad = launch.pad;
   const az = launch.trajectory?.azimuthDeg ?? null;
-  const liftoff = new Date(launch.net).getTime();
+  remember(launch);                          // the time they planned around, for "Delayed 12 min"
+  let L = launch, liftoff = new Date(L.net).getTime(), isFirm = firmOf(L);
+  let liveOk = null, checkedAt = null, lastKey = null;
 
   root.onclick = null;
   root.innerHTML = `
   <div class="vf">
     <video playsinline muted autoplay></video>
+    <canvas class="vf-sky"></canvas>
     <div class="vf-shade"></div>
-    ${PATH_T.map(() => `<div class="vf-path"></div>`).join("")}
     <div class="vf-target"><div class="arrow"></div><div class="dot"></div><div class="lbl">Pad</div></div>
     <div class="vf-ring"></div>
     <div class="vf-hint"><b>Starting…</b><span></span><button class="btn" data-perm style="display:none;margin:10px auto 0;pointer-events:auto">Turn on compass</button></div>
@@ -48,24 +54,29 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
     <div class="vf-top">
       <button class="vf-x" data-back aria-label="Close">✕</button>
       <div class="vf-title"><b>${esc(title)}${launch.isTest ? ` <span class="pill test">Test</span>` : ""}</b><span>${esc(sub)}</span></div>
+      <a class="vf-stream" data-stream target="_blank" rel="noopener" style="display:none">▶ Stream</a>
     </div>
+    <div class="vf-status" data-status><i></i><span></span></div>
+    <div class="vf-alert" data-alert><b></b><span></span></div>
     <div class="vf-rectime mono" data-rectime>● 0:00</div>
 
     <div class="vf-bottom">
-      <div class="vf-cd mono ${isFirm ? "" : "soft"}" data-cd>--:--</div>
+      <div class="vf-cd mono" data-cd>--:--</div>
+      <div class="vf-when" data-when></div>
       <div class="vf-sound" data-sound></div>
       <div class="vf-ctrls">
-        <button class="vf-btn" data-cam aria-label="Camera">📷</button>
+        <button class="vf-btn" data-cam aria-label="Camera on or off"><span>📷</span><small>Camera</small></button>
         <button class="vf-rec" data-rec aria-label="Record"><i></i></button>
-        <button class="vf-btn" data-mute aria-label="Sound" style="visibility:hidden">🔊</button>
+        <div class="vf-btn vf-spacer" aria-hidden="true"></div>
       </div>
+      <div class="vf-fresh" data-fresh></div>
     </div>
 
   </div>`;
 
   const $ = s => root.querySelector(s);
   const video = $("video"), ring = $(".vf-ring"), tgtEl = $(".vf-target"), hint = $(".vf-hint b"), hintSub = $(".vf-hint span");
-  const pathEls = [...root.querySelectorAll(".vf-path")];
+  const sky = $(".vf-sky"), ctx = sky.getContext("2d");
   let user = loc ? { lat: loc.lat, lon: loc.lon } : null;
   let heading = null, smoothed = null, pitch = null, tilted = false, compass = "pending";
   let cam = null, mic = null, recorder = null, chunks = [], recStart = 0;
@@ -130,9 +141,12 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
       cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
       video.srcObject = cam;
       $("[data-cam]").classList.add("on");
+      $("[data-cam] small").textContent = "Camera";
+      root.querySelector(".vf").classList.add("cam");
       return true;
     } catch {
-      return false; // works fine without the camera: the marker shows over a dark sky
+      $("[data-cam] small").textContent = "Sky guide";
+      return false; // works fine without the camera: the drawn horizon and compass guide you
     }
   }
   function camOff() {
@@ -141,6 +155,8 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
     cam = null;
     video.srcObject = null;
     $("[data-cam]").classList.remove("on");
+    $("[data-cam] small").textContent = "Sky guide";
+    root.querySelector(".vf").classList.remove("cam");
   }
   const mime = () => ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"].find(t => window.MediaRecorder?.isTypeSupported?.(t)) || "";
   async function startRec() {
@@ -219,6 +235,98 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
     return { x, y, dx, dy };
   }
 
+  // ---------- sky overlay: horizon, compass points and the predicted path
+  function sizeSky(W, H) {
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    if (sky.width !== Math.round(W * dpr) || sky.height !== Math.round(H * dpr)) {
+      sky.width = Math.round(W * dpr); sky.height = Math.round(H * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function clearSky() { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, sky.width, sky.height); }
+
+  function drawSky(W, H, now) {
+    sizeSky(W, H);
+    ctx.clearRect(0, 0, W, H);
+    const h0 = heading ?? 0;
+
+    // Horizon line (and, with the camera off, a dark ground below it).
+    const hz = [];
+    for (let a = -76; a <= 76; a += 2) hz.push(project(h0 + a, 0, W, H));
+    ctx.beginPath();
+    hz.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    if (!cam) {
+      ctx.save();
+      ctx.lineTo(W * 3, H * 4); ctx.lineTo(-W * 2, H * 4); ctx.closePath();
+      ctx.fillStyle = "rgba(20, 26, 38, 0.85)";
+      ctx.fill();
+      ctx.restore();
+      ctx.beginPath();
+      hz.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    }
+    ctx.strokeStyle = "rgba(255,255,255,0.45)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Compass ticks along the horizon.
+    ctx.font = "700 12px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    const start = Math.ceil((h0 - 76) / 10) * 10;
+    for (let a = start; a <= h0 + 76; a += 10) {
+      const p = project(a, 0, W, H);
+      const deg = ((a % 360) + 360) % 360;
+      const major = deg % 45 === 0;
+      ctx.strokeStyle = major ? "rgba(255,255,255,0.8)" : "rgba(255,255,255,0.35)";
+      ctx.beginPath(); ctx.moveTo(p.x, p.y - (major ? 9 : 5)); ctx.lineTo(p.x, p.y + (major ? 9 : 5)); ctx.stroke();
+      if (major) {
+        ctx.fillStyle = deg === 0 ? "#ff8a8a" : "rgba(255,255,255,0.85)";
+        ctx.fillText(compassWord(deg), p.x, p.y + 24);
+      }
+    }
+
+    // Predicted path from the pad, as a dashed curve with minute marks.
+    if (!user) return;
+    const tNow = (now - liftoff) / 1000;
+    if (az == null || tNow > PATH_END) return;
+    ctx.setLineDash([3, 7]);
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(255,189,61,0.9)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    let pen = false;
+    const marks = [];
+    for (let t = Math.max(0, Math.floor(tNow)); t <= PATH_END; t += 3) {
+      const sp = skyPosition(user.lat, user.lon, pad.lat, pad.lon, az, ascentAt(t));
+      const q = project(sp.az, sp.elev, W, H);
+      if (Math.abs(q.dx) >= 80 || Math.abs(q.dy) >= 80) { pen = false; continue; }
+      pen ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y);
+      pen = true;
+      if (t % 60 === 0 && t > 0) marks.push({ q, t });
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(255,189,61,0.95)";
+    ctx.font = "700 11px system-ui, -apple-system, sans-serif";
+    for (const { q, t } of marks) {
+      ctx.beginPath(); ctx.arc(q.x, q.y, 3.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText(`+${t / 60} min`, q.x, q.y - 9);
+    }
+  }
+
+  // Seconds after liftoff when the rocket climbs clear of the horizon from here.
+  let riseCache = { key: "", t: null };
+  function riseAfter() {
+    if (!user) return null;
+    const key = `${user.lat.toFixed(3)},${user.lon.toFixed(3)}`;
+    if (riseCache.key === key) return riseCache.t;
+    let t = null;
+    for (let s = 0; s <= PATH_END; s += 2) {
+      if (skyPosition(user.lat, user.lon, pad.lat, pad.lon, az, ascentAt(s)).elev > 1.5) { t = s; break; }
+    }
+    riseCache = { key, t };
+    return t;
+  }
+
   function frame() {
     if (!alive) return;
     const now = Date.now();
@@ -230,7 +338,7 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
       hint.className = "";
     } else if (compass !== "live") {
       tgtEl.style.display = "none";
-      pathEls.forEach(p => (p.style.display = "none"));
+      clearSky();
       hint.className = "";
       hint.textContent = compass === "none" ? `Face ${compassWord(tgt.az)} (${Math.round(tgt.az)}°)` : `Face ${compassWord(tgt.az)}`;
       hintSub.textContent = compass === "none" ? "Compass is off" : "";
@@ -246,21 +354,13 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
       tgtEl.querySelector(".lbl").textContent = tgt.label;
       tgtEl.querySelector(".arrow").style.transform = `rotate(${Math.atan2(p.y - y, p.x - x) * 180 / Math.PI}deg) translateX(14px)`;
 
-      // Predicted path dots.
-      pathEls.forEach((el, i) => {
-        if (az == null) return (el.style.display = "none");
-        const sp = skyPosition(user.lat, user.lon, pad.lat, pad.lon, az, ascentAt(PATH_T[i]));
-        const q = project(sp.az, sp.elev, W, H);
-        const show = q.x > 0 && q.x < W && q.y > 90 && q.y < H - 200 && (now - liftoff) / 1000 < PATH_T[i];
-        el.style.display = show ? "block" : "none";
-        if (show) el.style.transform = `translate(${q.x}px, ${q.y}px)`;
-      });
+      drawSky(W, H, now);
 
       const lock = Math.abs(p.dx) < 4 && Math.abs(p.dy) < 5;
       ring.classList.toggle("lock", lock);
       hint.className = lock ? "lock" : "";
       if (tilted) { hint.textContent = "Hold your phone upright"; hintSub.textContent = ""; }
-      else if (lock) { hint.textContent = `On the ${tgt.label.toLowerCase()}`; hintSub.textContent = liftoff > now ? "Hold here for liftoff" : "Keep following the marker"; }
+      else if (lock) { hint.textContent = `On the ${tgt.label.toLowerCase()}`; hintSub.textContent = liftoff > now ? "Set up facing here for liftoff" : "Keep following the marker"; }
       else if (Math.abs(p.dx) >= 4) { hint.textContent = `Turn ${p.dx > 0 ? "right" : "left"} ${Math.round(Math.abs(p.dx))}°`; hintSub.textContent = ""; }
       else { hint.textContent = `Tilt ${p.dy > 0 ? "up" : "down"} ${Math.round(Math.abs(p.dy))}°`; hintSub.textContent = ""; }
     }
@@ -270,20 +370,66 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
   function tick() {
     const now = Date.now();
     const sec = (liftoff - now) / 1000;
-    $("[data-cd]").textContent = isFirm ? clock(sec) : "Time TBD";
+    const st = liveStatus(L);
+    const cd = $("[data-cd]");
+    cd.textContent = st.label === "Scrubbed" ? "Scrubbed" : isFirm ? clock(sec) : "Time TBD";
+    cd.className = `vf-cd mono ${!isFirm || st.label === "Scrubbed" ? "soft" : st.tone === "hold" ? "held" : ""}`;
+    const end = L.windowEnd && new Date(L.windowEnd).getTime();
+    $("[data-when]").textContent = isFirm
+      ? `Liftoff ${hm(liftoff)}${end && end - liftoff > 60000 ? ` · could slip until ${hm(end)}` : ""}`
+      : "";
     if (user) {
       const delay = Math.round((distanceKm(user.lat, user.lon, pad.lat, pad.lon) * 1000) / 343);
+      const rise = riseAfter();
       const sEl = $("[data-sound]");
-      if (delay > 1800) sEl.textContent = "Too far away to hear it";
-      else if (sec > 0) sEl.textContent = `You'll hear it ${Math.floor(delay / 60)}:${p2(delay % 60)} after liftoff`;
-      else if (-sec < delay) sEl.textContent = `Sound arrives in ${Math.ceil(delay + sec)}s`;
-      else sEl.textContent = "Listen 🔊";
+      const parts = [];
+      if (sec > 0) {
+        if (rise == null) parts.push("May stay below your horizon: watch for a glow");
+        else if (rise > 4) parts.push(`Clears your horizon ~${rise}s after liftoff`);
+        else parts.push("In view from liftoff");
+        if (delay <= 1800) parts.push(`sound ${Math.floor(delay / 60)}:${p2(delay % 60)} later`);
+      } else if (delay <= 1800 && -sec < delay) parts.push(`Sound arrives in ${Math.ceil(delay + sec)}s`);
+      else if (rise != null && -sec < rise) parts.push(`Should appear in ${Math.ceil(rise + sec)}s`);
+      sEl.textContent = parts.join(" · ");
     }
+    $("[data-fresh]").textContent = freshness(checkedAt, liveOk);
     if (recorder) {
       const r = Math.floor((now - recStart) / 1000);
       $("[data-rectime]").textContent = `● ${Math.floor(r / 60)}:${p2(r % 60)}`;
     }
   }
+
+  // ---------- live status
+  function renderStatus() {
+    const st = liveStatus(L);
+    const s = $("[data-status]");
+    s.className = `vf-status ${st.tone}`;
+    s.querySelector("span").textContent = st.label;
+    const alert = $("[data-alert]");
+    const show = st.tone === "hold" || st.tone === "bad" || st.shiftMin !== 0;
+    alert.className = `vf-alert ${show ? "show " + st.tone : ""}`;
+    alert.querySelector("b").textContent = st.label;
+    alert.querySelector("span").textContent = st.detail;
+    const v = L.videos?.[0]?.url;
+    const a = $("[data-stream]");
+    a.style.display = v ? "" : "none";
+    if (v) { a.href = v; a.classList.toggle("live", !!L.webcastLive); a.textContent = L.webcastLive ? "● Live stream" : "▶ Stream"; }
+    if (lastKey && lastKey !== st.key) navigator.vibrate?.([180, 90, 180]); // buzz when the news changes
+    lastKey = st.key;
+  }
+  const stopLive = watchLaunch(launch, d => {
+    if (!alive) return;
+    liveOk = d.ok;
+    if (d.ok) {
+      L = { ...L, ...d.launch };
+      liftoff = new Date(L.net).getTime();
+      isFirm = firmOf(L);
+      checkedAt = d.checkedAt;
+      onLive?.(d.launch);
+    }
+    renderStatus();
+  });
+  renderStatus();
 
   // ---------- events
   root.onclick = e => {
@@ -305,6 +451,7 @@ export function mountViewer(root, launch, { loc, onBack, isFirm, title, sub }) {
 
   return function cleanup() {
     alive = false;
+    stopLive();
     cancelAnimationFrame(raf);
     clearInterval(timer);
     window.removeEventListener(orientEvent, onOrientation);

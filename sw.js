@@ -1,8 +1,8 @@
 // Offline support. Network first for the app's own files, so updates pushed to
 // GitHub show up on the next open; the saved copy is only used when offline.
-const CACHE = "launchbuddy-v3";
+const CACHE = "launchbuddy-v4";
 const SHELL = [
-  "./", "index.html", "css/app.css", "js/app.js", "js/feed.js", "js/geo.js", "js/viewer.js",
+  "./", "index.html", "css/app.css", "js/app.js", "js/feed.js", "js/geo.js", "js/viewer.js", "js/live.js",
   "shared/normalize.js", "data/spots.json", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png",
 ];
 

@@ -6,7 +6,7 @@
 // Bindings (wrangler.toml): FEED (KV namespace)
 // Optional secret: LL2_API_KEY (thespacedevs.com Patreon key, lifts rate limits)
 
-import { buildFeed, clean } from "../../shared/normalize.js";
+import { buildFeed, clean, slim } from "../../shared/normalize.js";
 
 // ---------- Test launches (development only) ----------
 // Turned on by DEV_FAKES = "1" in wrangler.toml. Clearly flagged isTest so the app labels them.
@@ -121,6 +121,70 @@ async function readFeed(env) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+// ---------- One launch, kept fresh near liftoff ----------
+// GET /launch/:id returns { launch: slim, checkedAt, source } (about 0.5 KB) so a phone at a
+// viewing spot can poll every minute without downloading the whole feed.
+// From 3 hours before liftoff to 30 min after, the worker asks Launch Library 2 for that one
+// launch (at most once a minute with an API key, every 8 min without, to stay under the free
+// limit) and keeps the answer in Cloudflare's edge cache, not KV, so it costs no KV writes.
+const HOT_BEFORE_MS = 3 * 3600 * 1000;
+const HOT_AFTER_MS = 30 * 60 * 1000;
+const liveCacheKey = id => new Request(`https://launch-feed.internal/live/${encodeURIComponent(id)}`);
+
+async function fetchOne(id, env) {
+  const headers = { Accept: "application/json", "User-Agent": "LaunchBuddy-Feed/2.0" };
+  if (env.LL2_API_KEY) headers.Authorization = `Token ${env.LL2_API_KEY}`;
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch(`${LL2_PROD}/launches/${encodeURIComponent(id)}/?mode=normal`, { headers, signal: ctrl.signal, cf: { cacheTtl: 0 } });
+    if (!res.ok) return null;
+    const raw = await res.json();
+    return raw?.id && raw?.net ? clean(raw) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function launchStatus(id, env, ctx) {
+  const headers = { "Cache-Control": "public, max-age=30" };
+  if (env.DEV_FAKES === "1" && id.startsWith("test-")) {
+    const l = devLaunches().find(x => x.id === id);
+    return l ? json({ launch: slim(l), checkedAt: new Date().toISOString(), source: "test" }, 200, headers)
+      : json({ error: "not found" }, 404);
+  }
+
+  const feed = await readFeed(env);
+  const fromFeed = feed?.launches?.find(x => x.id === id) || null;
+  let best = fromFeed, checkedAt = feed?.fetchedAt || null, source = "feed";
+
+  const cache = caches.default;
+  const hit = await cache.match(liveCacheKey(id));
+  let live = hit ? await hit.json().catch(() => null) : null;
+
+  const ref = live?.launch || fromFeed;
+  const t = ref ? new Date(ref.net).getTime() : NaN;
+  const hot = Number.isFinite(t) && t - Date.now() < HOT_BEFORE_MS && Date.now() - t < HOT_AFTER_MS;
+  const freshMs = env.LL2_API_KEY ? 60 * 1000 : 8 * 60 * 1000;
+
+  if (hot && (!live || Date.now() - new Date(live.checkedAt).getTime() > freshMs)) {
+    const l = await fetchOne(id, env);
+    if (l) {
+      live = { launch: l, checkedAt: new Date().toISOString() };
+      ctx.waitUntil(cache.put(liveCacheKey(id), new Response(JSON.stringify(live), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "max-age=21600" },
+      })));
+    }
+  }
+  if (live && (!checkedAt || new Date(live.checkedAt) > new Date(checkedAt))) {
+    best = live.launch; checkedAt = live.checkedAt; source = "ll2-live";
+  }
+  if (!best) return json({ error: "not found" }, 404, { "Cache-Control": "no-store" });
+  return json({ launch: slim(best), checkedAt, source }, 200, headers);
+}
+
 function json(body, status = 200, extra = {}) {
   return new Response(JSON.stringify(body), {
     status,
@@ -144,6 +208,9 @@ export default {
         lastError: feed?.lastError || null,
       }, 200, { "Cache-Control": "no-store" });
     }
+
+    const one = url.pathname.match(/^\/launch\/([\w-]{1,64})\/?$/);
+    if (one) return launchStatus(one[1], env, ctx);
 
     let feed = await readFeed(env);
     const age = feed ? Date.now() - new Date(feed.fetchedAt).getTime() : Infinity;

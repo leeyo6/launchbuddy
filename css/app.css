@@ -162,7 +162,6 @@ button { cursor: pointer; }
 .vf-target .arrow { position: absolute; width: 0; height: 0; margin: -9px 0 0 -2px; border-left: 14px solid var(--amber); border-top: 9px solid transparent; border-bottom: 9px solid transparent; display: none; filter: drop-shadow(0 0 6px rgba(255,189,61,0.7)); }
 .vf-target.edge .dot { width: 14px; height: 14px; margin: -7px; }
 .vf-target.edge .arrow { display: block; }
-.vf-path { position: absolute; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: rgba(255,255,255,0.75); box-shadow: 0 0 6px rgba(255,255,255,0.6); display: none; pointer-events: none; }
 
 .vf-hint { position: absolute; left: 0; right: 0; top: calc(44% + 54px); text-align: center; pointer-events: none; }
 .vf-hint b { display: inline-block; font-size: 15px; font-weight: 700; padding: 6px 14px; border-radius: 999px; background: rgba(0,0,0,0.45); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
@@ -179,7 +178,7 @@ button { cursor: pointer; }
 .vf-rec { width: 72px; height: 72px; border-radius: 50%; border: 4px solid rgba(255,255,255,0.9); display: flex; align-items: center; justify-content: center; }
 .vf-rec i { width: 56px; height: 56px; border-radius: 50%; background: var(--red); transition: all 0.25s var(--ease); }
 .vf-rec.on i { width: 26px; height: 26px; border-radius: 7px; }
-.vf-rectime { position: absolute; top: calc(var(--safe-top) + 64px); left: 50%; transform: translateX(-50%); background: var(--red); padding: 3px 11px; border-radius: 999px; font-size: 13px; font-weight: 800; display: none; }
+.vf-rectime { position: absolute; top: calc(var(--safe-top) + 64px); right: 16px; background: var(--red); padding: 3px 11px; border-radius: 999px; font-size: 13px; font-weight: 800; display: none; }
 
 
 .vf-sheet { position: absolute; inset: 0; z-index: 8; background: rgba(0,0,0,0.6); display: flex; align-items: flex-end; }
@@ -219,3 +218,39 @@ button { cursor: pointer; }
 .pin.spot.sel { background: #fff; border-color: var(--go); border-width: 4px; box-shadow: 0 0 0 6px rgba(46,229,157,0.35), 0 2px 10px rgba(0,0,0,0.6); }
 .leaflet-tooltip { background: rgba(5,7,13,0.85); color: #fff; border: 0; border-radius: 6px; font-weight: 700; font-size: 11px; padding: 2px 6px; box-shadow: none; }
 .leaflet-tooltip-top::before { display: none; }
+
+/* ---------- viewfinder: sky guide, live status, stream */
+.vf-sky { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.vf-stream { flex: none; padding: 8px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 750; background: rgba(255,255,255,0.14); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); white-space: nowrap; }
+.vf-stream.live { background: var(--red); color: #fff; }
+
+.vf-status { position: absolute; top: calc(var(--safe-top) + 64px); left: 16px; display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px 5px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 750; background: rgba(0,0,0,0.5); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.vf-status i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.vf-status.go i { background: var(--go); box-shadow: 0 0 8px var(--go); }
+.vf-status.wait i { background: var(--amber); }
+.vf-status.hold i, .vf-status.bad i { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+.vf-alert { position: absolute; top: calc(var(--safe-top) + 102px); left: 16px; right: 16px; padding: 11px 14px; border-radius: 14px; background: rgba(20,24,34,0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.12); display: none; animation: up 0.3s var(--ease); }
+.vf-alert.show { display: block; }
+.vf-alert b { display: block; font-size: 16px; }
+.vf-alert span { display: block; font-size: 13px; color: rgba(255,255,255,0.8); margin-top: 2px; }
+.vf-alert.wait { border-color: rgba(255,189,61,0.55); }
+.vf-alert.wait b { color: var(--amber); }
+.vf-alert.hold, .vf-alert.bad { border-color: rgba(255,92,92,0.6); }
+.vf-alert.hold b, .vf-alert.bad b { color: var(--red); }
+
+.vf-cd.held { color: var(--red); }
+.vf-when { font-size: 13px; color: rgba(255,255,255,0.8); margin-top: -2px; min-height: 1em; }
+.vf-fresh { font-size: 11px; color: rgba(255,255,255,0.5); margin-top: 12px; min-height: 1em; }
+.vf-btn { position: relative; }
+.vf-btn small { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); margin-top: 5px; font-size: 10.5px; font-weight: 650; color: rgba(255,255,255,0.75); white-space: nowrap; }
+.vf-btn.on small { color: rgba(255,255,255,0.75); }
+.vf-spacer { visibility: hidden; }
+
+/* ---------- list: live status line in the open launch */
+.live-line { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+.live-line b { color: var(--text); }
+.live-line i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.live-line.go i { background: var(--go); box-shadow: 0 0 6px var(--go); }
+.live-line.wait b { color: var(--amber); } .live-line.wait i { background: var(--amber); }
+.live-line.hold b, .live-line.bad b { color: var(--red); } .live-line.hold i, .live-line.bad i { background: var(--red); }

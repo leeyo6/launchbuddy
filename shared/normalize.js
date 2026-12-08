@@ -151,6 +151,7 @@ export function clean(l) {
     weatherProbability: num(l.probability),
     weatherConcerns: l.weather_concerns || null,
     failReason: l.failreason || null,
+    holdReason: l.holdreason || null,
     pad: {
       id: pad.id ?? null,
       name: pad.name || null,
@@ -189,5 +190,25 @@ export function buildFeed(results, source, extra = {}) {
     regions: [...regionMap.values()].sort((a, b) => b.count - a.count),
     launches,
     ...extra,
+  };
+}
+
+// The few fields a phone needs to keep a countdown honest (about 0.5 KB).
+// Served by the worker at /launch/:id and merged over the full launch by the app.
+export function slim(l) {
+  return {
+    id: l.id,
+    net: l.net,
+    netPrecision: l.netPrecision,
+    firm: l.firm,
+    windowStart: l.windowStart,
+    windowEnd: l.windowEnd,
+    status: { abbrev: l.status?.abbrev || "TBD", name: l.status?.name || null },
+    holdReason: l.holdReason || null,
+    failReason: l.failReason || null,
+    weatherProbability: l.weatherProbability ?? null,
+    webcastLive: Boolean(l.webcastLive),
+    videos: (l.videos || []).slice(0, 1),
+    lastUpdated: l.lastUpdated || null,
   };
 }
